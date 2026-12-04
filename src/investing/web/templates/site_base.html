@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% filter trim %}{% block title %}{% endblock %}{% endfilter %} · investing</title>
 <link rel="stylesheet" href="/static/site.css?v={{ static_version }}">
+<link rel="icon" href="/static/favicon.svg?v={{ static_version }}" type="image/svg+xml">
+{% block description %}<meta name="description" content="Indian mutual funds, stocks, benchmarks and disclosed portfolios: NAV history, returns, holdings and category comparisons.">{% endblock %}
 {# Per-page <head> content, such as a report's canonical link and OpenGraph tags. #}
 {% block head %}{% endblock %}
 </head>

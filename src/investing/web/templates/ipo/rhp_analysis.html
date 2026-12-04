@@ -1,9 +1,9 @@
 {% extends "site_base.html" %}
 {% block title %}{{ report_title or filename }} · IPO analysis{% endblock %}
+{% block description %}{% if analysis %}<meta name="description" content="{{ report_description }}">{% else %}{{ super() }}{% endif %}{% endblock %}
 {% block head %}
 {% if analysis %}
   <link rel="canonical" href="{{ canonical_url }}">
-  <meta name="description" content="{{ report_description }}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="{{ report_title }}">
   <meta property="og:description" content="{{ report_description }}">

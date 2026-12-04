@@ -5,7 +5,7 @@
 import logging
 
 from fastapi import FastAPI
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..ipo.api import build_routers
@@ -58,6 +58,12 @@ class _Static(StaticFiles):
 
 
 app.mount("/static", _Static(directory=str(pages.STATIC)), name="static")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    return FileResponse(pages.STATIC / "favicon.svg", media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
