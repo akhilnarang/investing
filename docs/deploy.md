@@ -6,7 +6,8 @@ installs the units in `deploy/` as systemd user units (filling in the clone's pa
 environment with uv and restarts the API. It stops if a tracked file was edited on the server.
 `data/` and `.env` are gitignored, so the database and the settings stay as they are.
 
-uvicorn listens on a unix socket at `data/investing.sock`. Put `DEPLOY_HOST` and the other `DEPLOY_*`
+`investing.socket` holds the unix socket at `data/investing.sock` and hands it to uvicorn, so a
+restart queues requests instead of dropping them. Put `DEPLOY_HOST` and the other `DEPLOY_*`
 keys in your local `.env`, and the server's own settings in a `.env` on the server; `.env.example`
 lists both.
 

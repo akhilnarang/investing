@@ -5,6 +5,7 @@
 import logging
 
 from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..ipo.api import build_routers
@@ -47,6 +48,12 @@ app = FastAPI(
 # ---------------------------------------------------------------- the site
 
 app.mount("/static", StaticFiles(directory=str(pages.STATIC)), name="static")
+
+
+@app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
+def robots() -> str:
+    return "User-agent: *\nCrawl-delay: 1\nDisallow: /api/\n"
+
 for _router in (api.meta_api, api.funds_api, api.stocks_api, api.holdings_api, api.series_api, api.slb_api,
                 api.options_api):
     app.include_router(_router)

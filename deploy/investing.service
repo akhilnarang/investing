@@ -1,15 +1,15 @@
 [Unit]
 Description=Investing API
+Requires=investing.socket
 Wants=network-online.target
-After=network-online.target
+After=network-online.target investing.socket
 StartLimitIntervalSec=60s
 StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory=@ROOT@
-ExecStartPre=-/bin/rm -f @ROOT@/data/investing.sock
-ExecStart=%h/.local/bin/uv run --frozen --no-dev uvicorn investing.web.app:app --uds @ROOT@/data/investing.sock --proxy-headers --forwarded-allow-ips='*' --workers 1
+ExecStart=%h/.local/bin/uv run --frozen --no-dev uvicorn investing.web.app:app --fd 3 --proxy-headers --forwarded-allow-ips='*' --workers 1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-@ROOT@/.env
 Restart=always

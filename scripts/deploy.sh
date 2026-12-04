@@ -73,14 +73,19 @@ fi
 # The units name the checkout as @ROOT@.
 ssh $SSH_OPTS "$HOST" DEST="$DEST" bash -seuo pipefail <<'REMOTE'
 mkdir -p "$DEST/data" ~/.config/systemd/user
-for unit in "$DEST"/deploy/*.service "$DEST"/deploy/*.timer; do
+for unit in "$DEST"/deploy/*.service "$DEST"/deploy/*.socket "$DEST"/deploy/*.timer; do
     sed "s#@ROOT@#$DEST#g" "$unit" > ~/.config/systemd/user/"$(basename "$unit")"
 done
 cd "$DEST"
 # --locked fails on a uv.lock that does not match pyproject.toml, where the unit's --frozen would not.
 ~/.local/bin/uv sync --locked --no-dev -q
 systemctl --user daemon-reload
-systemctl --user enable --now investing.service investing-refresh-daily.timer investing-refresh-weekly.timer
+# The socket unit holds the listening socket, so requests wait in its backlog across restarts.
+if ! systemctl --user is-active -q investing.socket; then
+    systemctl --user stop investing.service
+    rm -f "$DEST/data/investing.sock"
+fi
+systemctl --user enable --now investing.socket investing.service investing-refresh-daily.timer investing-refresh-weekly.timer
 systemctl --user restart investing.service
 REMOTE
 

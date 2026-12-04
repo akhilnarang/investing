@@ -1,0 +1,10 @@
+[Unit]
+Description=Investing API socket
+
+[Socket]
+ListenStream=@ROOT@/data/investing.sock
+SocketMode=0666
+Backlog=1024
+
+[Install]
+WantedBy=sockets.target
