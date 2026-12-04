@@ -3,6 +3,7 @@
 The SIF cases use Kuvera rows for SBI's Magnum Hybrid (SIF-14); the Yahoo cases are the two error
 payloads served with HTTP 200.
 """
+import unittest.mock as mock
 from datetime import date
 
 import pytest
@@ -221,6 +222,19 @@ def test_events_land_in_corporate_action(db):
 def test_an_unknown_symbol_writes_no_actions(db):
     assert events.parse(NOT_FOUND) is None
     assert db.execute("SELECT COUNT(*) FROM corporate_action").fetchone()[0] == 0
+
+
+def test_a_refusal_before_any_symbol_fails_the_step(db, tmp_path, monkeypatch):
+    """Stopped by Yahoo before refreshing anything: the refresh must count the step as failed."""
+    db.execute("INSERT INTO company (isin, symbol, name) VALUES ('INE009A01021','INFY','Infosys')")
+    db.commit()
+    pool = mock.MagicMock(exits=[object()])
+    pool.get_json.return_value = THROTTLED
+    monkeypatch.setattr(events, "CACHE", tmp_path)
+    with mock.patch.object(events.egress, "rotation") as rotation:
+        rotation.return_value.__enter__.return_value = pool
+        with pytest.raises(RuntimeError, match="refused at INFY"):
+            events.fetch(db)
 
 
 # ---------------------------------------------------------------- against the live database

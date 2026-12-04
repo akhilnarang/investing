@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime
 from ..core import egress
 from ..core.clock import today_ist
 from ..db import day, writing
-from . import UA, Throttled, cache_dir
+from . import YAHOO_UA, Throttled, cache_dir
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +115,8 @@ def fetch(db, only: list[str] | None = None, max_age_days: float = MAX_AGE_DAYS,
     stocks.sort(key=lambda kv: (retrieved(kv[0]), kv[1]))
 
     done = fresh = unknown = skipped = actions = 0
-    with egress.rotation(min_gap=min_gap, user_agent=UA) as pool:
+    refused = None
+    with egress.rotation(min_gap=min_gap, user_agent=YAHOO_UA) as pool:
         for isin, symbol in stocks:
             if not wanted and cached(isin, max_age_days) is not None:
                 skipped += 1
@@ -127,11 +128,13 @@ def fetch(db, only: list[str] | None = None, max_age_days: float = MAX_AGE_DAYS,
             except RuntimeError as exc:
                 # Every exit failed; record nothing so the symbol is retried next run.
                 logger.info("events: %s: %s; stopping this run", symbol, exc)
+                refused = f"{symbol}: {exc}"
                 break
             try:
                 events = parse(payload)
             except Throttled as exc:
                 logger.info("events: %s: %s; stopping this run", symbol, exc)
+                refused = f"{symbol}: {exc}"
                 break
             if events is None:
                 unknown += 1
@@ -153,5 +156,9 @@ def fetch(db, only: list[str] | None = None, max_age_days: float = MAX_AGE_DAYS,
                    (datetime.now(UTC).isoformat(timespec="seconds"),
                     db.execute("SELECT MAX(d) FROM corporate_action").fetchone()[0],
                     f"{done} symbols refreshed, {unknown} unknown to Yahoo"))
-    return (f"events: {done} symbols ({fresh} with a chart, {unknown} unknown to Yahoo), "
+    line = (f"events: {done} symbols ({fresh} with a chart, {unknown} unknown to Yahoo), "
             f"{actions:,} corporate actions, {skipped:,} already current")
+    if refused and not done:
+        # Refused before refreshing anything: the refresh has to count the step as failed.
+        raise RuntimeError(f"{line}; refused at {refused}")
+    return line

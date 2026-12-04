@@ -14,17 +14,15 @@ USD/INR is read from the `series` table that `fx.py` writes.
 """
 import bisect
 import json
-import random
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from datetime import UTC, date, datetime
 
+from ..core import egress
 from ..core.clock import today_ist
 from ..core.enums import SeriesKind
 from ..db import undate
-from . import UA, cache_dir, store_series
+from . import YAHOO_UA, cache_dir, store_series
 
 YAHOO = ("https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
          "?period1={p1}&period2={p2}&interval=1d")
@@ -55,28 +53,9 @@ SERIES = {
 
 
 def get_json(url: str, tries: int = 5) -> dict:
-    """Yahoo answers 429 to eager clients: wait 20, 40, 80, 160 seconds, or its Retry-After capped."""
-    last = None
-    for attempt in range(tries):
-        try:
-            request = urllib.request.Request(
-                url, headers={"User-Agent": UA, "Accept": "application/json"})
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            last = exc
-            if attempt == tries - 1:
-                break
-            retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            wait = (min(int(retry_after), 300) if retry_after and retry_after.isdigit()
-                    else (20 * 2 ** attempt if exc.code == 429 else 3 * (attempt + 1)))
-            time.sleep(wait + random.uniform(0, 3))
-        except Exception as exc:  # any transport or decode failure is retried
-            last = exc
-            if attempt == tries - 1:
-                break
-            time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"{url}: {last!r}")
+    """Through the egress pool, which cools an exit down on a 429 and moves to the next."""
+    with egress.rotation(user_agent=YAHOO_UA, quiet=True) as pool:
+        return pool.get_json(url, tries=tries)
 
 
 def window(symbol: str, year: int, until_year: int, adjusted: bool) -> dict[date, float]:
@@ -184,5 +163,8 @@ def fetch(db, only: list[str] | None = None, pause: float = 4.0) -> str:
             continue
         done += 1
         points += n
-    return (f"us_indexes: {done} of {len(wanted)} series, {points:,} points in rupees"
-            + (f"; failed: {'; '.join(failed)}" if failed else ""))
+    line = f"us_indexes: {done} of {len(wanted)} series, {points:,} points in rupees"
+    if failed:
+        # The stored series stay, but the refresh has to count the step as failed.
+        raise RuntimeError(f"{line}; failed: {'; '.join(failed)}")
+    return line

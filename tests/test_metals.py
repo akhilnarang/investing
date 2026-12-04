@@ -28,10 +28,22 @@ def test_unreachable_upstream_keeps_the_series_instead_of_failing_the_refresh():
     blocked = RuntimeError("https://query1.finance.yahoo.com/v8/finance/chart/GC=F: HTTPError(429)")
     with mock.patch.object(metals, "usd_inr", return_value={}), \
          mock.patch.object(metals, "fetch_one", side_effect=blocked), \
-         mock.patch.object(metals, "last_day", return_value=None):
+         mock.patch.object(metals, "last_day", return_value=metals.today_ist() - timedelta(days=3)):
         line = metals.fetch(object())
     assert "unreachable" in line, "the failure has to be visible in the line the refresh prints"
     assert "kept stored series" in line
+
+
+@pytest.mark.parametrize("held_days", [metals.MAX_STALE_DAYS + 1, None])
+def test_unreachable_upstream_fails_the_refresh_once_the_stored_series_is_stale(held_days):
+    """A refusal is tolerated only while the stored series is recent; after that the step fails."""
+    blocked = RuntimeError("https://query1.finance.yahoo.com/v8/finance/chart/GC=F: HTTPError(429)")
+    held = None if held_days is None else metals.today_ist() - timedelta(days=held_days)
+    with mock.patch.object(metals, "usd_inr", return_value={}), \
+         mock.patch.object(metals, "fetch_one", side_effect=blocked), \
+         mock.patch.object(metals, "last_day", return_value=held):
+        with pytest.raises(RuntimeError, match="stale beyond"):
+            metals.fetch(object())
 
 
 def test_a_feed_that_answers_with_nonsense_still_fails():
@@ -60,7 +72,7 @@ def test_only_a_recognised_transient_refusal_keeps_the_stored_series(code, toler
     payload = {"chart": {"result": None, "error": {"code": code, "description": code}}}
     with mock.patch.object(metals, "usd_inr", return_value=FX), \
          mock.patch.object(metals, "yahoo_json", return_value=payload), \
-         mock.patch.object(metals, "last_day", return_value=None):
+         mock.patch.object(metals, "last_day", return_value=metals.today_ist() - timedelta(days=3)):
         if tolerated:
             assert "kept stored series" in metals.fetch(object())
         else:

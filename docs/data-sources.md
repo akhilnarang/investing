@@ -17,6 +17,8 @@ Several of these are undocumented endpoints that can change or disappear without
 
 - The default User-Agent is a desktop browser string, because NSE and KFintech refuse other agents.
   `INVESTING_USER_AGENT` changes it.
+- Yahoo requests send `Mozilla/5.0` instead, because Yahoo refuses full browser agents that carry
+  no browser session. `INVESTING_YAHOO_USER_AGENT` changes it.
 - `core/egress.py` can rotate requests over the machine's own addresses to stay under per-address limits.
   Two registrar adapters can send requests through an HTTP proxy.
 - You run the fetchers at your own risk and must check each site's terms of use.

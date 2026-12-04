@@ -22,7 +22,7 @@ from ..core import egress
 from ..core.clock import today_ist
 from ..core.enums import SeriesKind
 from ..db import day, writing
-from . import UA, Throttled, cache_dir, last_day, store_series
+from . import YAHOO_UA, Throttled, cache_dir, last_day, store_series
 from .fx import ECB, ecb
 
 CACHE = cache_dir("metals")
@@ -78,7 +78,7 @@ def yahoo_json(symbol: str, max_age_hours: float = 6.0) -> dict:
             return json.loads(cached.read_text())
         except ValueError:
             pass                                  # corrupt cache: re-fetch
-    with egress.rotation(user_agent=UA, quiet=True) as pool:
+    with egress.rotation(user_agent=YAHOO_UA, quiet=True) as pool:
         payload = pool.get_json(YAHOO.format(symbol=symbol), tries=3)
     error = (payload.get("chart") or {}).get("error")
     if error:
@@ -224,11 +224,12 @@ def fetch_one(db, name: str, fx: dict[date, float], since: date = SINCE) -> int:
 def fetch(db, only: list[str] | None = None, since: date = SINCE) -> str:
     """The rupee series for each metal.
 
-    An unreachable USD feed keeps the stored series and is named in the summary line. A feed that
-    answers with something unparseable or stale raises.
+    An unreachable USD feed keeps the stored series and is named in the summary line, unless the
+    stored series is more than MAX_STALE_DAYS old, which raises. A feed that answers with something
+    unparseable or stale raises.
     """
     fx = usd_inr()
-    parts, rows, unreachable = [], 0, []
+    parts, rows, unreachable, stale = [], 0, [], []
     for name in METALS:
         if only is not None and name not in only:
             continue
@@ -239,6 +240,9 @@ def fetch(db, only: list[str] | None = None, since: date = SINCE) -> str:
                 raise
             unreachable.append(name)
             parts.append(f"{name} unreachable, kept stored series")
+            held = last_day(db, name)
+            if held is None or (today_ist() - held).days > MAX_STALE_DAYS:
+                stale.append(f"{name} (stored to {held})")
             continue
         rows += n
         parts.append(f"{name} {n:,}" if n else f"{name} up to date")
@@ -246,4 +250,7 @@ def fetch(db, only: list[str] | None = None, since: date = SINCE) -> str:
     newest = [last_day(db, n) for n in METALS if only is None or n in only]
     newest = max([d for d in newest if d], default=latest)
     note = f", {len(unreachable)} upstream unreachable" if unreachable else ""
-    return f"metals: {', '.join(parts)}, {rows:,} points, latest {newest.isoformat()}{note}"
+    line = f"metals: {', '.join(parts)}, {rows:,} points, latest {newest.isoformat()}{note}"
+    if stale:
+        raise RuntimeError(f"{line}; stale beyond {MAX_STALE_DAYS} days: {', '.join(stale)}")
+    return line

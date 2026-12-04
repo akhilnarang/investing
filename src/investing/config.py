@@ -17,6 +17,9 @@ USER_AGENT = os.environ.get("INVESTING_USER_AGENT") or (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/154.0.0.0 Safari/537.36")
 
+# Yahoo's chart API answers 429 to a full browser agent without a browser session, and to curl's.
+YAHOO_USER_AGENT = os.environ.get("INVESTING_YAHOO_USER_AGENT") or "Mozilla/5.0"
+
 
 def _path(key: str, default: Path) -> Path:
     """A path setting; ~ is expanded and a relative one is taken from the repo root."""

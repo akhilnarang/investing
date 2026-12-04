@@ -181,6 +181,19 @@ def test_a_yahoo_error_object_is_not_read_as_missing_data(monkeypatch):
         us_indexes.window("QQQ", 2020, 2026, True)
 
 
+def test_a_failed_us_series_fails_the_step(monkeypatch):
+    """The others still run, but the refresh must count the step as failed."""
+    def fetch_one(db, stem, fx, pause=4.0):
+        if stem == "nasdaq-100-tr-inr":
+            raise RuntimeError("HTTPError 429")
+        return 10
+
+    monkeypatch.setattr(us_indexes, "usd_inr", lambda db: {})
+    monkeypatch.setattr(us_indexes, "fetch_one", fetch_one)
+    with pytest.raises(RuntimeError, match=r"2 of 3 series.*HTTPError 429"):
+        us_indexes.fetch(object())
+
+
 @LIVE
 def test_a_us_index_in_rupees_has_a_plausible_level_and_tracks_usd_inr(db):
     fx = {undate(d): v for d, v in db.execute("SELECT d, v FROM series WHERE name='usd-inr'")}

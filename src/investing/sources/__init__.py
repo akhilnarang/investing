@@ -14,6 +14,7 @@ from ..db import day, undate, writing
 CACHE = config.CACHE_DIR  # INVESTING_CACHE
 
 UA = config.USER_AGENT
+YAHOO_UA = config.YAHOO_USER_AGENT
 
 
 class Throttled(RuntimeError):
