@@ -114,6 +114,9 @@ def hub(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
 
 # ---------------------------------------------------------------- mutual funds
 
+SEARCH_SHOWN = 200
+
+
 @router.get("/mf", response_class=HTMLResponse)
 def mf(request: Request, db: sqlite3.Connection = DB,
        q_: str | None = Query(None, alias="q", max_length=100),
@@ -126,9 +129,12 @@ def mf(request: Request, db: sqlite3.Connection = DB,
         results = (q.schemes_in_category(db, category) if grouped
                    else q.funds_in_category(db, category, plan=plan, limit=q.MAX_ROW_LIMIT))
     elif q_ and len(q_.strip()) >= 2:
-        results = (q.search_schemes(db, q_.strip()) if grouped
-                   else q.search_funds(db, q_.strip(), plan=plan, limit=q.MAX_ROW_LIMIT))
-    return page(request, db, "mf.html", "mf", q=q_ or category, results=results, grouped=grouped,
+        results = (q.search_schemes(db, q_.strip(), limit=SEARCH_SHOWN + 1) if grouped
+                   else q.search_funds(db, q_.strip(), plan=plan, limit=SEARCH_SHOWN + 1))
+    more = not category and len(results) > SEARCH_SHOWN
+    if more:
+        results = results[:SEARCH_SHOWN]
+    return page(request, db, "mf.html", "mf", q=q_ or category, results=results, more=more, grouped=grouped,
                 plan=plan, category=category,
                 categories=q.scheme_categories(db) if not (q_ or category) else [])
 

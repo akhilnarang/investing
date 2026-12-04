@@ -12,7 +12,8 @@
 {# The live search swaps this element's contents, so everything that depends on the query lives inside it. #}
 <div id="results" aria-live="polite">
 {% if q and q|trim|length >= 2 %}
-  <h2>{{ results|length }} match{{ '' if results|length == 1 else 'es' }}</h2>
+  <h2>{{ results|length }}{{ '+' if more }} match{{ '' if results|length == 1 and not more else 'es' }}</h2>
+  {% if more %}<p class="sub">Showing the first {{ results|length }}. Narrow the search to see the rest.</p>{% endif %}
   {% if plan %}<p class="sub">{{ plan }} plans only.
     <a href="/mf?{% if category %}category={{ category|urlencode }}{% else %}q={{ q|urlencode }}{% endif %}">show both plans</a></p>{% endif %}
   {% if results %}
