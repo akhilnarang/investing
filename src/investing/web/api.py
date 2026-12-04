@@ -16,6 +16,7 @@ from ..db import get_db
 from ..nse import options, slb
 from . import errors, ratelimit
 from . import queries as q
+from .schemas import Series
 
 Limit = Annotated[int, Query(ge=1, le=q.MAX_LIMIT, description="Maximum points to return.")]
 RowLimit = Annotated[int, Query(ge=1, le=q.MAX_ROW_LIMIT, description="Maximum rows to return.")]
@@ -209,11 +210,11 @@ def list_series(db: DB, kind: Annotated[SeriesKind | None, Query(description="On
     return q.series_list(db, kind)
 
 
-@series_api.get("/api/v1/series/{name}")
+@series_api.get("/api/v1/series/{name}", response_model=Series)
 def get_series(db: DB, name: str, start: Start = None, end: End = None,
                limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0,
                format: Annotated[Literal["json", "csv"], Query(description="csv: date,value rows.")] = "json",
-               ) -> dict:
+               ) -> Series | Response:
     """One named series."""
     meta = q.series_meta(db, name)
     if meta is None:
@@ -226,7 +227,7 @@ def get_series(db: DB, name: str, start: Start = None, end: End = None,
         writer.writerows((p["date"], p["value"]) for p in points)
         return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
-    return meta | {"count": len(points), "points": points}
+    return Series(**meta, count=len(points), points=points)
 
 
 # ---------------------------------------------------------------- live NSE
