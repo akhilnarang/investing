@@ -15,7 +15,7 @@ from pydantic_ai.models.openai import (
 )
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from .config import get_settings
+from .. import config
 from .pdf_text import SectionSpec, extract_pages, section_windows
 from .schemas import SectionAnalysis
 
@@ -128,7 +128,7 @@ def make_agent(
     *,
     expected_question_ids: set[str],
 ) -> Agent[None, SectionAnalysis]:
-    settings = get_settings()
+    settings = config.settings
     provider = OpenAIProvider(
         api_key=settings.require_openai_api_key(),
         base_url=settings.openai_base_url,

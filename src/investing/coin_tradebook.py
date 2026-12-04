@@ -29,8 +29,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config
-from .config import USER_AGENT
+from .config import settings
 from .core.clock import today_ist
 
 URL = "https://console.zerodha.com/api/download/tradebook"
@@ -87,13 +86,13 @@ def show_response(r: httpx.Response, frm: date, to: date, attempt: int) -> None:
 def get_following(client: httpx.Client, url: str, params: dict | None = None) -> httpx.Response:
     """A GET that follows redirects by hand, sending the session headers only to Console's host."""
     same = httpx.URL(url).host in ("", httpx.URL(URL).host)
-    r = client.get(url, params=params) if same else httpx.get(url, headers={"user-agent": USER_AGENT}, timeout=90, follow_redirects=False)
+    r = client.get(url, params=params) if same else httpx.get(url, headers={"user-agent": settings.user_agent}, timeout=90, follow_redirects=False)
     hops = 0
     while r.is_redirect and hops < 5:
         hops += 1
         target = str(r.next_request.url) if r.next_request else str(httpx.URL(url).join(r.headers.get("location", "")))
         same = httpx.URL(target).host in ("", httpx.URL(URL).host)
-        r = client.get(target) if same else httpx.get(target, headers={"user-agent": USER_AGENT}, timeout=90, follow_redirects=False)
+        r = client.get(target) if same else httpx.get(target, headers={"user-agent": settings.user_agent}, timeout=90, follow_redirects=False)
     return r
 
 
@@ -220,7 +219,7 @@ def main() -> None:
         for label, frm, to in windows:
             print(f"{label}: {frm} to {to}")
         return
-    cookie, csrf = config.CONSOLE_COOKIE, config.CONSOLE_CSRF
+    cookie, csrf = settings.console_cookie, settings.console_csrf
     if a.stdin:   # cookie, then token
         lines = [*sys.stdin.read().splitlines(), "", ""]
         cookie, csrf = lines[0], lines[1]
@@ -231,7 +230,7 @@ def main() -> None:
     if not cookie or not csrf:
         raise SystemExit("both the cookie and the x-csrftoken are needed: type them at the prompts, set CONSOLE_COOKIE "
                          "and CONSOLE_CSRF, or pipe them with --stdin")
-    headers = {"cookie": cookie.strip(), "x-csrftoken": csrf.strip(), "referer": REFERER, "user-agent": USER_AGENT,
+    headers = {"cookie": cookie.strip(), "x-csrftoken": csrf.strip(), "referer": REFERER, "user-agent": settings.user_agent,
                "accept": "text/csv,application/json;q=0.9,*/*;q=0.8", "accept-language": "en-GB,en;q=0.9",
                "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty",
                "x-requested-with": "XMLHttpRequest"}

@@ -21,7 +21,7 @@ linked to the company once it lists.
 
 | path | what it does |
 |---|---|
-| `config.py` | settings read from the environment and `.env` |
+| `config.py` | every setting, as one pydantic-settings `Settings`, from the environment and `.env` |
 | `db.py` | schema, WAL, date helpers |
 | `coin_tradebook.py` | the `coin-tradebook` command |
 | `core/` | shared plumbing: `clock.py` (the IST clock), `enums.py` (shared string enums), `egress.py` (spreads fetches over the machine's own addresses) |

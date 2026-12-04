@@ -11,10 +11,10 @@ from pathlib import Path
 from .. import config
 from ..db import day, undate, writing
 
-CACHE = config.CACHE_DIR  # INVESTING_CACHE
+CACHE = config.settings.cache  # INVESTING_CACHE
 
-UA = config.USER_AGENT
-YAHOO_UA = config.YAHOO_USER_AGENT
+UA = config.settings.user_agent
+YAHOO_UA = config.settings.yahoo_user_agent
 
 
 class Throttled(RuntimeError):

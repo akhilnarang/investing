@@ -14,7 +14,6 @@ dependencies = [
     "httpx>=0.29.0",
     "jinja2>=3.1.6",
     "pydantic-settings>=2.16.3",
-    "python-dotenv>=1.2.4",
     "pydantic-ai-slim[openai]>=2.77.0",
     "markdown-it-py>=4.3.0",
     "cryptography>=50.0.2",

@@ -1,4 +1,4 @@
-"""Indian investing data. Importing the package loads .env through config."""
+"""Indian investing data. Settings live in config."""
 from . import config
 
 __all__ = ["config"]

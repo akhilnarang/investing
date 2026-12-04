@@ -10,7 +10,7 @@
 ## Tests on a fresh clone
 
 The suite needs no fetched data. When `data/investing.sqlite3` is absent, `tests/conftest.py` builds
-a small seeded database through the real schema and points `investing.config.DB_PATH` at it. Set
+a small seeded database through the real schema and points `investing.config.settings.db` at it. Set
 `INVESTING_TEST_SEED=1` to use the seed even when you have the real database.
 
 - A test marked `@pytest.mark.real_db` needs the full database and skips on the seed.

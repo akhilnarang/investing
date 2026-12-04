@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.request
 
-from ..config import USER_AGENT
+from ..config import settings
 
 BASE = "https://www.nseindia.com/api/"
 CACHE_SECONDS = 30
@@ -26,7 +26,7 @@ def get(path: str, ttl: float = CACHE_SECONDS) -> dict:
         hit = _cache.get(path)
     if hit and time.monotonic() - hit[0] < ttl:
         return hit[2]
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": settings.user_agent, "Accept": "application/json",
                                                        "Accept-Encoding": "gzip"})
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=15) as r:
         body = r.read()

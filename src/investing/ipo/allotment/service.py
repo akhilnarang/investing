@@ -6,7 +6,8 @@ from collections.abc import Iterable
 
 import httpx
 
-from ...config import USER_AGENT
+from ... import config
+from ...config import Settings
 from ..api_schemas import (
     AllotmentIssue,
     AllotmentLookupResult,
@@ -14,7 +15,6 @@ from ..api_schemas import (
     AllotmentProviderStatus,
     ProviderName,
 )
-from ..config import Settings
 from .base import (
     AllotmentProvider,
     ClientFactory,
@@ -310,7 +310,7 @@ def build_allotment_service(settings: Settings) -> AllotmentService:
             timeout=timeout,
             follow_redirects=False,
             headers={
-                "User-Agent": USER_AGENT,
+                "User-Agent": config.settings.user_agent,
                 "Accept-Language": "en-IN,en;q=0.9",
             },
             trust_env=False,

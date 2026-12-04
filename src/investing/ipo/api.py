@@ -30,7 +30,8 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer
 from pydantic import HttpUrl
 
-from ..config import USER_AGENT
+from .. import config
+from ..config import Settings
 from ..core.enums import JobStatus
 from ..web import errors, ratelimit
 from ..web.pages import TEMPLATES
@@ -53,7 +54,6 @@ from .archive import (
     extract_prospectus_from_zip,
 )
 from .cache import CacheStore
-from .config import Settings, get_settings
 from .service import AnalysisService
 
 logger = logging.getLogger(__name__)
@@ -280,7 +280,7 @@ async def persist_remote_pdf(
     current_url = httpx.URL(str(source_url))
     headers = {
         "Accept": "application/pdf, application/zip, application/octet-stream",
-        "User-Agent": USER_AGENT,
+        "User-Agent": config.settings.user_agent,
     }
     try:
         async with httpx.AsyncClient(
@@ -409,12 +409,12 @@ def build_routers(
 ) -> RhpRouters:
     """Build the page and API routers with the lifespan and app state they need."""
 
-    app_settings = settings or get_settings()
+    app_settings = settings or config.settings
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if analysis_service is None:
-            cache = CacheStore(app_settings.rhp_database_path)
+            cache = CacheStore(app_settings.rhp_db)
             await asyncio.to_thread(cache.initialize)
             app.state.analysis_service = AnalysisService(
                 cache,

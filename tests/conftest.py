@@ -1,6 +1,6 @@
 """Test setup: a small seeded database stands in for the real one when that is absent.
 
-The seed is chosen before `investing.db` is imported, by pointing `config.DB_PATH` at a scratch file,
+The seed is chosen before `investing.db` is imported, by pointing `config.settings.db` at a scratch file,
 so the whole app opens it. `INVESTING_TEST_SEED=1` forces the seed even when the real database
 exists. Tests that need the real database carry `real_db` and are skipped on the seed.
 
@@ -19,14 +19,14 @@ import pytest
 
 from investing import config
 
-SEEDED = os.environ.get("INVESTING_TEST_SEED") == "1" or not config.DB_PATH.exists()
+SEEDED = os.environ.get("INVESTING_TEST_SEED") == "1" or not config.settings.db.exists()
 LAST = date(2026, 9, 22)
 _SEED_DIR: Path | None = None
 
 if SEEDED:
     assert "investing.db" not in sys.modules, "conftest must run before investing.db is imported"
     _SEED_DIR = Path(tempfile.mkdtemp(prefix="investing-seed-"))
-    config.DB_PATH = _SEED_DIR / "investing.sqlite3"
+    config.settings.db = _SEED_DIR / "investing.sqlite3"
 
 
 
@@ -157,7 +157,7 @@ def _holdings(db) -> None:
 def _seed() -> None:
     from investing.db import connect, writing
 
-    db = connect(config.DB_PATH)
+    db = connect(config.settings.db)
     with writing(db):
         for table in (_companies, _funds, _navs, _series, _holdings):
             table(db)

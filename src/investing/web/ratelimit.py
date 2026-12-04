@@ -42,16 +42,16 @@ class RateLimiter:
             return None
 
 
-API = RateLimiter(config.RATE_LIMIT_API)
-NSE = RateLimiter(config.RATE_LIMIT_NSE)
-ALLOTMENT = RateLimiter(config.RATE_LIMIT_ALLOTMENT)
-ANALYZE = RateLimiter(config.RATE_LIMIT_ANALYZE)
+API = RateLimiter(config.settings.rate_limit_api)
+NSE = RateLimiter(config.settings.rate_limit_nse)
+ALLOTMENT = RateLimiter(config.settings.rate_limit_allotment)
+ANALYZE = RateLimiter(config.settings.rate_limit_analyze)
 
 
 def retry_after(limiter: RateLimiter, request: Request) -> int | None:
     """Count ``request`` against ``limiter`` by client address; return the seconds to wait when over the limit."""
     # Prefer the proxy's client IP header. Over a unix socket without it, all requests share one bucket.
-    header = request.headers.get(config.CLIENT_IP_HEADER) if config.CLIENT_IP_HEADER else None
+    header = request.headers.get(config.settings.client_ip_header) if config.settings.client_ip_header else None
     return limiter.retry_after(header or (request.client.host if request.client is not None else "unknown"))
 
 

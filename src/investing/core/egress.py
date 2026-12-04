@@ -32,7 +32,7 @@ class NotFound(urllib.error.HTTPError, RuntimeError):
 
 
 CHECK_URL = "https://api.ipify.org"  # returns the caller's public IP as plain text
-DEFAULT_UA = config.USER_AGENT
+DEFAULT_UA = config.settings.user_agent
 
 
 def local_exit() -> Exit:
@@ -196,7 +196,7 @@ def _bindable(address: str) -> bool:
 def rotation(min_gap: float = 0.35, user_agent: str = DEFAULT_UA, quiet: bool = False):
     """One exit per address in INVESTING_ADDRESSES, or a single unbound exit when none are set."""
     exits: list[Exit] = []
-    for address in config.addresses():
+    for address in config.settings.addresses:
         if not _bindable(address):
             if not quiet:
                 logger.warning("egress: cannot bind %s, continuing without it", address)

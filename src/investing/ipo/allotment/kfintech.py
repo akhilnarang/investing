@@ -3,7 +3,7 @@ import re
 from typing import Any
 from urllib.parse import urljoin
 
-from ...config import USER_AGENT
+from ...config import settings
 from ..api_schemas import (
     AllotmentIssue,
     AllotmentLookupResult,
@@ -199,7 +199,7 @@ class KFintechProvider(AllotmentProvider):
         self._catalogue_client_factory = catalogue_client_factory or client_factory
 
     async def list_issues(self) -> list[AllotmentIssue]:
-        headers = {"User-Agent": USER_AGENT}
+        headers = {"User-Agent": settings.user_agent}
         async with self._catalogue_client_factory() as client:
             page = await self._request(
                 client, "GET", _STATUS_PAGE, retry_transient=True, headers=headers

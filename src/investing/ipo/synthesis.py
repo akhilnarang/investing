@@ -10,7 +10,7 @@ from pydantic_ai.models.openai import (
 )
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from .config import get_settings
+from .. import config
 from .extraction import json_safe, stream_through
 
 REPORT_PROMPT_VERSION = "rhp-report-v5"
@@ -183,7 +183,7 @@ async def synthesize_report(
     model: str,
     market_data: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    settings = get_settings()
+    settings = config.settings
     provider = OpenAIProvider(
         api_key=settings.require_openai_api_key(),
         base_url=settings.openai_base_url,

@@ -14,7 +14,7 @@ from pathlib import Path
 from . import config
 
 EPOCH = date(1970, 1, 1)
-DEFAULT_PATH = config.DB_PATH  # INVESTING_DB
+DEFAULT_PATH = config.settings.db  # INVESTING_DB
 
 
 def day(d: date) -> int:
