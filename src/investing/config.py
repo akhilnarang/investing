@@ -42,8 +42,9 @@ def _rate(key: str, default: str) -> tuple[int, int]:
     return count, seconds
 
 
-# Per client address: live NSE routes, the allotment PAN lookup, and prospectus analysis. A count of
+# Per client address: the data API, live NSE routes, the allotment PAN lookup, and prospectus analysis. A count of
 # 0 turns a limit off.
+RATE_LIMIT_API = _rate("INVESTING_RATE_LIMIT_API", "120/60")
 RATE_LIMIT_NSE = _rate("INVESTING_RATE_LIMIT_NSE", "30/60")
 RATE_LIMIT_ALLOTMENT = _rate("INVESTING_RATE_LIMIT_ALLOTMENT", "60/60")
 RATE_LIMIT_ANALYZE = _rate("INVESTING_RATE_LIMIT_ANALYZE", "10/600")

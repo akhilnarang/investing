@@ -39,6 +39,7 @@ Limits are per client address, held in the process, and answer 429 with
 
 | key | default | covers |
 |---|---|---|
+| `INVESTING_RATE_LIMIT_API` | 120/60 | `/api/v1/categories`, `/api/v1/funds/*`, `/api/v1/stocks/*`, `/api/v1/holdings/*`, `/api/v1/series/*`, one shared bucket |
 | `INVESTING_RATE_LIMIT_NSE` | 30/60 | `GET /api/v1/slb/{symbol}`, `GET /api/v1/options/{symbol}`, live lookups on `/slb` |
 | `INVESTING_RATE_LIMIT_ALLOTMENT` | 60/60 | `POST /api/v1/ipo/allotment/lookup` |
 | `INVESTING_RATE_LIMIT_ANALYZE` | 10/600 | `POST /api/v1/ipo/analyze` |

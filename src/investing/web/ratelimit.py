@@ -42,6 +42,7 @@ class RateLimiter:
             return None
 
 
+API = RateLimiter(config.RATE_LIMIT_API)
 NSE = RateLimiter(config.RATE_LIMIT_NSE)
 ALLOTMENT = RateLimiter(config.RATE_LIMIT_ALLOTMENT)
 ANALYZE = RateLimiter(config.RATE_LIMIT_ANALYZE)

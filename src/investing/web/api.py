@@ -49,10 +49,11 @@ DB = Annotated[sqlite3.Connection, Depends(get_db)]
 # ---------------------------------------------------------------- routers
 # One tagged router per resource, so /docs groups the endpoints.
 
-funds_api = APIRouter(tags=["funds"])
-stocks_api = APIRouter(tags=["stocks"])
-holdings_api = APIRouter(tags=["holdings"])
-series_api = APIRouter(tags=["series"])
+LIMITED = [Depends(ratelimit.limit(ratelimit.API))]
+funds_api = APIRouter(tags=["funds"], dependencies=LIMITED)
+stocks_api = APIRouter(tags=["stocks"], dependencies=LIMITED)
+holdings_api = APIRouter(tags=["holdings"], dependencies=LIMITED)
+series_api = APIRouter(tags=["series"], dependencies=LIMITED)
 slb_api = APIRouter(tags=["slb"])
 options_api = APIRouter(tags=["options"])
 meta_api = APIRouter(tags=["meta"])
@@ -80,7 +81,7 @@ def list_funds(db: DB, q_: Annotated[str | None, Query(alias="q", min_length=2, 
     raise errors.unprocessable("Pass q= to search by name or category= to list a category.")
 
 
-@meta_api.get("/api/v1/categories")
+@meta_api.get("/api/v1/categories", dependencies=LIMITED)
 def list_categories(db: DB) -> list[Category]:
     """Every fund category."""
     return [Category.model_validate(r) for r in q.categories(db)]
