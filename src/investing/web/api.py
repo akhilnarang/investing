@@ -2,11 +2,14 @@
 
 The connection is read-only. `limit` is validated against the same caps queries.py clamps to.
 """
+import csv
+import io
 import sqlite3
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query
+from fastapi.responses import Response
 
 from ..core.enums import Plan, SeriesKind
 from ..db import get_db
@@ -208,12 +211,21 @@ def list_series(db: DB, kind: Annotated[SeriesKind | None, Query(description="On
 
 @series_api.get("/api/v1/series/{name}")
 def get_series(db: DB, name: str, start: Start = None, end: End = None,
-               limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0) -> dict:
+               limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0,
+               format: Annotated[Literal["json", "csv"], Query(description="csv: date,value rows.")] = "json",
+               ) -> dict:
     """One named series."""
     meta = q.series_meta(db, name)
     if meta is None:
         raise errors.not_found("series")
     points = q.series_points(db, name, start=start, end=end, limit=limit, offset=offset)
+    if format == "csv":
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(["date", "value"])
+        writer.writerows((p["date"], p["value"]) for p in points)
+        return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
     return meta | {"count": len(points), "points": points}
 
 
