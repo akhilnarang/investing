@@ -1,14 +1,17 @@
 // Click a column heading to sort by it, on every table[data-sortable] on the page.
 (() => {
   // Sort on data-v when present, else the cell text.
+  /** @param {HTMLTableCellElement} cell */
   const value = (cell) => cell.dataset.v === undefined ? cell.textContent.trim() : cell.dataset.v;
   // Keys that sort ascending on first click; the rest start descending.
   const ascendingFirst = ['name', 'house', 'strategy', 'manager', 'ter', 'ber', 'bench'];
 
-  document.querySelectorAll('table[data-sortable]').forEach((table) => {
-    const body = table.tBodies[0];
-    const heads = [...table.tHead.rows[0].cells];
+  /** @type {NodeListOf<HTMLTableElement>} */ (document.querySelectorAll('table[data-sortable]')).forEach((table) => {
+    const body = table.tBodies[0], head = table.tHead;
+    if (!body || !head) return;
+    const heads = [...head.rows[0].cells];
 
+    /** @param {number} i @param {boolean} desc */
     function sortBy(i, desc) {
       const rows = [...body.rows];
       rows.sort((a, b) => {

@@ -20,7 +20,7 @@ a small seeded database through the real schema and points `investing.config.DB_
 Tests never use the network: mock at the fetcher boundary or parse a recorded payload. Never put
 real personal data in a test. See [AGENTS.md](AGENTS.md) for what a good test asserts.
 
-CI (`.github/workflows/ci.yml`) runs `uv sync`, `uv run ruff check` and `uv run pytest` on every push.
+CI (`.github/workflows/ci.yml`) runs `uv sync`, `uv run ruff check`, `uv run pytest` and `npx -y -p typescript@5 tsc -p jsconfig.json` (JSDoc types in the browser JS) on every push.
 
 ## The rules that matter
 
