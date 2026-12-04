@@ -16,6 +16,7 @@ Restart=always
 RestartSec=5s
 TimeoutStopSec=30s
 KillSignal=SIGTERM
+SuccessExitStatus=143
 NoNewPrivileges=true
 LockPersonality=true
 RestrictRealtime=true
