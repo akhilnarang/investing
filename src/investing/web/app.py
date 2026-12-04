@@ -47,7 +47,17 @@ app = FastAPI(
 
 # ---------------------------------------------------------------- the site
 
-app.mount("/static", StaticFiles(directory=str(pages.STATIC)), name="static")
+class _Static(StaticFiles):
+    """Static files; a request carrying the ?v= content hash can be cached for good."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        versioned = b"v=" in scope.get("query_string", b"")
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "no-cache"
+        return response
+
+
+app.mount("/static", _Static(directory=str(pages.STATIC)), name="static")
 
 
 @app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
