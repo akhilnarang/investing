@@ -123,6 +123,8 @@ CREATE TABLE IF NOT EXISTS fund (
 );
 CREATE INDEX IF NOT EXISTS fund_isin_idx     ON fund(isin_growth);
 CREATE INDEX IF NOT EXISTS fund_category_idx ON fund(category, plan);
+-- Covers the name search, so it scans this index rather than the table and its meta JSON.
+CREATE INDEX IF NOT EXISTS fund_search_idx   ON fund(name, category, plan, scheme_code, isin_growth, fund_house);
 
 CREATE TABLE IF NOT EXISTS nav (
     scheme_code INTEGER NOT NULL,
@@ -175,8 +177,10 @@ CREATE TABLE IF NOT EXISTS holding (
     side_key    TEXT    NOT NULL CHECK (side_key = COALESCE(side, '')),
     PRIMARY KEY (scheme_code, d, isin_key, side_key, name)
 ) WITHOUT ROWID;
--- Which funds held this ISIN, and when.
-CREATE INDEX IF NOT EXISTS holding_isin_idx ON holding(isin, d);
+-- Which funds held this ISIN, and when. weight and value make per-date ownership and the
+-- holders page index-only; holding_isin_idx was the same index without them.
+DROP INDEX IF EXISTS holding_isin_idx;
+CREATE INDEX IF NOT EXISTS holding_isin_weight_idx ON holding(isin, d, weight, value);
 CREATE INDEX IF NOT EXISTS holding_date_idx ON holding(d);
 
 -- Corporate actions, so a price series can be joined back to why it moved.

@@ -11,15 +11,16 @@ import sqlite3
 from datetime import date, timedelta
 from itertools import pairwise
 
+import pydantic_core
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
-from ...analysis import longterm, nav
+from ...analysis import longterm
 from ...core.enums import AnalysisKind, Plan
 from ...db import undate
 from .. import errors
 from ..pages import DB, STATIC, page
-from ..queries import scheme_key
+from ..queries import scheme_key, screened_nav
 
 router = APIRouter()
 
@@ -37,7 +38,12 @@ ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}\d")
 # A cache-busting hash for the script.
 JS_VERSION = hashlib.sha256((STATIC / "portfolio.js").read_bytes()).hexdigest()[:12]
 
-_MAP: list[dict] = []   # built once per process
+# The map, encoded, keyed on what it is built from: the refresh writes without restarting the process.
+_MAP: dict[tuple, bytes] = {}
+# Compact NAV series by scheme code, valid while screened_nav returns the same series object.
+_NAV: dict[int, tuple[dict, dict]] = {}
+# Compact benchmark series, keyed on each series' newest day, row count and total.
+_INDEX: dict[str, tuple[tuple, dict]] = {}
 
 
 def _compact(code: str, name: str, s: dict[date, float]) -> dict:
@@ -87,16 +93,14 @@ def build_map(db: sqlite3.Connection) -> dict:
     family = {fam(r): pool[r["scheme_code"]] for r in reversed(rows) if r["scheme_code"] in pool}
     direct = {(fam(r), longterm.is_payout(r["name"])): r["scheme_code"] for r in rows if r["plan"] == Plan.DIRECT}
 
-    amfi: list[str] = []
+    amfi: dict[str, int] = {}   # category -> position, in first-seen order
     funds: dict[str, dict] = {}
     isin: dict[str, str] = {}
     ambiguous: dict[str, list[str]] = {}
     for r in rows:
         code, name = r["scheme_code"], r["name"]
-        if r["category"] not in amfi:
-            amfi.append(r["category"])
         e: dict = {"n": name, "p": r["plan"], "o": "idcw" if longterm.is_payout(name) else "growth",
-                   "a": amfi.index(r["category"])}
+                   "a": amfi.setdefault(r["category"], len(amfi))}
         key = pool.get(code) or family.get(fam(r))
         if key:
             e["c"] = key
@@ -126,7 +130,7 @@ def build_map(db: sqlite3.Connection) -> dict:
     indexes = {name: {"n": m.get("scheme_name") or name,
                       "f": undate(db.execute("SELECT MIN(d) FROM series WHERE name=?", (name,)).fetchone()[0]).isoformat()}
                for name, m in series.items()}
-    return {"built": built, "categories": categories, "amfi_categories": amfi, "funds": funds,
+    return {"built": built, "categories": categories, "amfi_categories": list(amfi), "funds": funds,
             "isin": isin, "ambiguous": ambiguous, "indexes": indexes}
 
 
@@ -135,22 +139,39 @@ def portfolio_page(request: Request, db: sqlite3.Connection = DB) -> HTMLRespons
     return page(request, db, "portfolio.html", "portfolio", js_version=JS_VERSION)
 
 
+def _map_key(db: sqlite3.Connection) -> tuple:
+    return (*db.execute("SELECT COUNT(*), MAX(scheme_code) FROM fund").fetchone(),
+            *db.execute("SELECT MAX(as_of), COUNT(*) FROM analysis WHERE kind=?", (AnalysisKind.LONGTERM,)).fetchone(),
+            *db.execute("SELECT COUNT(*) FROM series_meta").fetchone())
+
+
 @router.get("/api/v1/portfolio/map", tags=["portfolio"])
-def portfolio_map(db: sqlite3.Connection = DB) -> dict:
+def portfolio_map(db: sqlite3.Connection = DB) -> Response:
     """The public mapping from every ISIN to its fund, category pools and benchmarks."""
-    if not _MAP:
-        _MAP.append(build_map(db))
-    return _MAP[0]
+    key = _map_key(db)
+    body = _MAP.get(key)
+    if body is None:
+        body = pydantic_core.to_json(build_map(db))
+        _MAP.clear()
+        _MAP[key] = body
+    return Response(body, media_type="application/json")
 
 
 @router.get("/api/v1/portfolio/nav/{scheme_code}", tags=["portfolio"])
 def portfolio_nav(scheme_code: int, db: sqlite3.Connection = DB) -> dict:
     """One fund's screened NAV history: `d0`, then day gaps `dd`, then values `v`."""
-    s = nav.load_db(scheme_code, db)
+    s = screened_nav(db, scheme_code)
     if not s:
         raise errors.not_found("NAV history for this scheme")
+    hit = _NAV.get(scheme_code)
+    if hit is not None and hit[0] is s:
+        return hit[1]
     name = db.execute("SELECT name FROM fund WHERE scheme_code=?", (scheme_code,)).fetchone()
-    return _compact(str(scheme_code), name[0] if name else "", s)
+    out = _compact(str(scheme_code), name[0] if name else "", s)
+    if len(_NAV) >= 256:
+        _NAV.clear()
+    _NAV[scheme_code] = (s, out)
+    return out
 
 
 @router.get("/api/v1/portfolio/index/{name}", tags=["portfolio"])
@@ -159,6 +180,10 @@ def portfolio_index(name: str, db: sqlite3.Connection = DB) -> dict:
     meta = db.execute("SELECT kind, meta FROM series_meta WHERE name=? AND kind != 'fx'", (name,)).fetchone()
     if meta is None:
         raise errors.not_found("benchmark")
+    key = tuple(db.execute("SELECT MAX(d), COUNT(*), TOTAL(v) FROM series WHERE name=?", (name,)).fetchone())
+    hit = _INDEX.get(name)
+    if hit is not None and hit[0] == key:
+        return hit[1]
     s = {undate(d): v for d, v in db.execute("SELECT d, v FROM series WHERE name=? ORDER BY d", (name,))}
     if meta["kind"] == "cpi":
         days, monthly, s = sorted(s), s, {}
@@ -167,5 +192,7 @@ def portfolio_index(name: str, db: sqlite3.Connection = DB) -> dict:
             for k in range(span):
                 s[a + timedelta(days=k)] = monthly[a] + (monthly[b] - monthly[a]) * k / span
         s[days[-1]] = monthly[days[-1]]
-    return _compact(name, json.loads(meta["meta"]).get("scheme_name") or name, s)
+    out = _compact(name, json.loads(meta["meta"]).get("scheme_name") or name, s)
+    _INDEX[name] = (key, out)
+    return out
 

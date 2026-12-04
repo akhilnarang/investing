@@ -6,6 +6,8 @@ small table; nothing here scans `nav`, `stock_price`, `series` or `holding`.
 import json
 import re
 import sqlite3
+import threading
+from bisect import bisect_left, bisect_right
 from datetime import date, timedelta
 
 from ..analysis import nav
@@ -33,6 +35,23 @@ def _as_day(d: date | str | None) -> int | None:
     if d is None:
         return None
     return day(d if isinstance(d, date) else date.fromisoformat(d))
+
+
+class _IsoDays(dict):
+    """ISO date strings by day number, filled on first use; bounded by the distinct days stored."""
+
+    def __missing__(self, n: int) -> str:
+        iso = self[n] = undate(n).isoformat()
+        return iso
+
+
+ISO = _IsoDays()
+
+
+def _tuples(cur: sqlite3.Cursor) -> sqlite3.Cursor:
+    """The cursor with plain tuple rows, which are cheaper to build than sqlite3.Row."""
+    cur.row_factory = None
+    return cur
 
 
 def _window(start: date | str | None, end: date | str | None) -> tuple[str, list[int]]:
@@ -134,16 +153,44 @@ def nav_series(db: sqlite3.Connection, scheme_code: int, *, start=None, end=None
     n = _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT)
     if not screen:
         where, args = _window(start, end)
-        rows = db.execute(f"SELECT d, nav FROM nav WHERE scheme_code=?{where} ORDER BY d LIMIT ? OFFSET ?",
-                          [int(scheme_code), *args, n, max(0, offset)])
-        return [{"date": undate(r["d"]).isoformat(), "nav": r["nav"]} for r in rows]
+        rows = _tuples(db.execute(f"SELECT d, nav FROM nav WHERE scheme_code=?{where} ORDER BY d LIMIT ? OFFSET ?",
+                                  [int(scheme_code), *args, n, max(0, offset)]))
+        return [{"date": ISO[d], "nav": v} for d, v in rows]
 
-    s = nav.load_db(scheme_code, db)
+    s = screened_nav(db, scheme_code)
     if not s:
         return []
+    days = list(s)   # screen_series returns the days in order
     lo, hi = _as_day(start), _as_day(end)
-    days = [d for d in sorted(s) if (lo is None or day(d) >= lo) and (hi is None or day(d) <= hi)]
-    return [{"date": d.isoformat(), "nav": s[d]} for d in days[max(0, offset):max(0, offset) + n]]
+    i = 0 if lo is None else bisect_left(days, undate(lo))
+    j = len(days) if hi is None else bisect_right(days, undate(hi))
+    i += max(0, offset)
+    return [{"date": d.isoformat(), "nav": s[d]} for d in days[i:min(j, i + n)]]
+
+
+# The refresh writes without restarting the process, so a cached series is keyed on its newest day,
+# row count and NAV total; the total catches a revised NAV. Callers must not mutate the series.
+SCREENED_CACHE = 256
+_SCREENED: dict[int, tuple[tuple, dict[date, float] | None, tuple[str, ...]]] = {}
+_SCREENED_LOCK = threading.Lock()
+
+
+def screened_nav(db: sqlite3.Connection, scheme_code: int | str,
+                 notes: list[str] | None = None) -> dict[date, float] | None:
+    """nav.load_db(screen=True), cached per process. `notes` receives the screening notes."""
+    code = int(scheme_code)
+    key = tuple(db.execute("SELECT MAX(d), COUNT(*), TOTAL(nav) FROM nav WHERE scheme_code=?", (code,)).fetchone())
+    hit = _SCREENED.get(code)
+    if hit is None or hit[0] != key:
+        found: list[str] = []
+        hit = (key, nav.load_db(code, db, notes=found), tuple(found))
+        with _SCREENED_LOCK:
+            if len(_SCREENED) >= SCREENED_CACHE:
+                _SCREENED.pop(next(iter(_SCREENED)))
+            _SCREENED[code] = hit
+    if notes is not None:
+        notes.extend(hit[2])
+    return hit[1]
 
 
 # Trailing windows in years.
@@ -156,10 +203,10 @@ def fund_returns(db: sqlite3.Connection, scheme_code: int, *, as_of: date | str 
     None when screening leaves no usable history.
     """
     notes: list[str] = []
-    s = nav.load_db(scheme_code, db, notes=notes)
+    s = screened_nav(db, scheme_code, notes=notes)
     if not s:
         return None
-    latest = max(s)
+    latest = next(reversed(s))   # the days are in order
     ref = latest if as_of is None else (as_of if isinstance(as_of, date) else date.fromisoformat(as_of))
     start = nav.inception(s)
     years = (ref - start).days / 365.25
@@ -240,9 +287,9 @@ def search_stocks(db: sqlite3.Connection, q: str, *, limit: int | None = None, o
 def stock_prices(db: sqlite3.Connection, isin: str, *, start=None, end=None,
                  limit: int | None = None, offset: int = 0) -> list[dict]:
     where, args = _window(start, end)
-    rows = db.execute(f"SELECT d, close FROM stock_price WHERE isin=?{where} ORDER BY d LIMIT ? OFFSET ?",
-                      [isin, *args, _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT), max(0, offset)])
-    return [{"date": undate(r["d"]).isoformat(), "close": r["close"]} for r in rows]
+    rows = _tuples(db.execute(f"SELECT d, close FROM stock_price WHERE isin=?{where} ORDER BY d LIMIT ? OFFSET ?",
+                              [isin, *args, _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT), max(0, offset)]))
+    return [{"date": ISO[d], "close": v} for d, v in rows]
 
 
 def corporate_actions(db: sqlite3.Connection, isin: str, *, start=None, end=None,
@@ -277,9 +324,9 @@ def series_meta(db: sqlite3.Connection, name: str) -> dict | None:
 def series_points(db: sqlite3.Connection, name: str, *, start=None, end=None,
                   limit: int | None = None, offset: int = 0) -> list[dict]:
     where, args = _window(start, end)
-    rows = db.execute(f"SELECT d, v FROM series WHERE name=?{where} ORDER BY d LIMIT ? OFFSET ?",
-                      [name, *args, _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT), max(0, offset)])
-    return [{"date": undate(r["d"]).isoformat(), "value": r["v"]} for r in rows]
+    rows = _tuples(db.execute(f"SELECT d, v FROM series WHERE name=?{where} ORDER BY d LIMIT ? OFFSET ?",
+                              [name, *args, _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT), max(0, offset)]))
+    return [{"date": ISO[d], "value": v} for d, v in rows]
 
 
 # ---------------------------------------------------------------- holdings
@@ -308,25 +355,29 @@ def holders_of(db: sqlite3.Connection, isin: str, *, on: date | str | None = Non
         if (hi := _as_day(end)) is not None:
             where += " AND h.d<=?"
             args.append(hi)
+    # The page is picked from holding_isin_weight_idx alone; only its rows are read from the table.
     rows = db.execute(
+        "WITH page AS (SELECT scheme_code, d, isin_key, side_key, name FROM holding h "
+        f"WHERE h.isin=?{where} ORDER BY d DESC, weight DESC, scheme_code, name, side_key LIMIT ? OFFSET ?) "
         "SELECT h.d, h.scheme_code, f.name AS fund_name, f.fund_house, f.category, f.plan, "
         "h.name AS security_name, h.weight, h.value, h.quantity, h.sector, h.side "
-        f"FROM holding h LEFT JOIN fund f ON f.scheme_code=h.scheme_code WHERE h.isin=?{where} "
-        "ORDER BY h.d DESC, h.weight DESC, h.scheme_code, h.name, h.side_key LIMIT ? OFFSET ?",
+        "FROM page p JOIN holding h ON h.scheme_code=p.scheme_code AND h.d=p.d AND h.isin_key=p.isin_key "
+        "AND h.side_key=p.side_key AND h.name=p.name LEFT JOIN fund f ON f.scheme_code=h.scheme_code "
+        "ORDER BY h.d DESC, h.weight DESC, h.scheme_code, h.name, h.side_key",
         [isin, *args, _clamp(limit, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT), max(0, offset)])
     return [_holding(r) for r in rows]
 
 
 def holding_dates_for_isin(db: sqlite3.Connection, isin: str, *, limit: int | None = None) -> list[str]:
     """The disclosure dates this ISIN appears on."""
-    return [undate(r[0]).isoformat() for r in db.execute(
+    return [ISO[r[0]] for r in db.execute(
         "SELECT DISTINCT d FROM holding WHERE isin=? ORDER BY d DESC LIMIT ?",
         (isin, _clamp(limit, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT)))]
 
 
 def isin_ownership(db: sqlite3.Connection, isin: str, *, limit: int | None = None) -> list[dict]:
-    """Total disclosed weight and holder count per date. Reads only this ISIN's index range."""
-    return [{"date": undate(r["d"]).isoformat(), "funds": r["funds"],
+    """Total disclosed weight and holder count per date. Reads only holding_isin_weight_idx."""
+    return [{"date": ISO[r["d"]], "funds": r["funds"],
              "total_weight": r["total_weight"], "total_value": r["total_value"]}
             for r in db.execute(
                 "SELECT d, COUNT(*) AS funds, SUM(weight) AS total_weight, SUM(value) AS total_value "
@@ -356,18 +407,21 @@ def portfolio(db: sqlite3.Connection, scheme_code: int, *, on: date | str | None
 
 def portfolio_dates(db: sqlite3.Connection, scheme_code: int, *, limit: int | None = None) -> list[str]:
     """The dates this fund has disclosed a portfolio on."""
-    return [undate(r[0]).isoformat() for r in db.execute(
+    return [ISO[r[0]] for r in db.execute(
         "SELECT DISTINCT d FROM holding WHERE scheme_code=? ORDER BY d DESC LIMIT ?",
         (int(scheme_code), _clamp(limit, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT)))]
 
 
 def position_history(db: sqlite3.Connection, scheme_code: int, isin: str,
                      *, limit: int | None = None) -> list[dict]:
-    """One fund's weight in one security over time."""
-    return [{"date": undate(r["d"]).isoformat(), "security_name": r["name"], "weight": r["weight"],
+    """One fund's weight in one security over time.
+
+    isin_key, not isin, so the fund's primary-key range is read rather than every holder of the ISIN.
+    """
+    return [{"date": ISO[r["d"]], "security_name": r["name"], "weight": r["weight"],
              "value": r["value"], "quantity": r["quantity"], "side": r["side"]}
             for r in db.execute(
-                "SELECT d, name, weight, value, quantity, side FROM holding WHERE isin=? AND scheme_code=? "
+                "SELECT d, name, weight, value, quantity, side FROM holding WHERE isin_key=? AND scheme_code=? "
                 "ORDER BY d DESC, name, side_key LIMIT ?",
                 (isin, int(scheme_code), _clamp(limit, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT)))]
 
@@ -378,13 +432,14 @@ def overlap(db: sqlite3.Connection, a: int, b: int, *, on: date | str | None = N
     d = _as_day(on)
     if d is None:
         row = db.execute(
-            "SELECT MAX(d) FROM holding WHERE scheme_code=? AND d IN "
-            "(SELECT d FROM holding WHERE scheme_code=?)", (int(a), int(b))).fetchone()
+            "SELECT MAX(d) FROM (SELECT d FROM holding WHERE scheme_code=? "
+            "INTERSECT SELECT d FROM holding WHERE scheme_code=?)", (int(a), int(b))).fetchone()
         d = row[0] if row else None
     if d is None:
         return {"funds": [int(a), int(b)], "date": None, "common_weight": 0.0, "holdings": []}
-    join = ("FROM holding ha JOIN holding hb ON hb.isin=ha.isin AND hb.scheme_code=? AND hb.d=ha.d "
-            "WHERE ha.scheme_code=? AND ha.d=? AND ha.isin IS NOT NULL")
+    # isin_key equals isin when it is not empty, and puts the hb lookup on the primary key.
+    join = ("FROM holding ha JOIN holding hb ON hb.scheme_code=? AND hb.d=ha.d AND hb.isin_key=ha.isin_key "
+            "WHERE ha.scheme_code=? AND ha.d=? AND ha.isin_key!=''")
     args = (int(b), int(a), d)
     # Summed over all common holdings, not just the returned page.
     common = db.execute(

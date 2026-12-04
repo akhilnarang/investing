@@ -16,7 +16,26 @@ from ..db import get_db
 from ..nse import options, slb
 from . import errors, ratelimit
 from . import queries as q
-from .schemas import Series
+from .schemas import (
+    Category,
+    CorporateAction,
+    Fund,
+    FundDetail,
+    FundReturns,
+    Health,
+    IsinHoldings,
+    NavHistory,
+    OptionChain,
+    Overlap,
+    Ownership,
+    Portfolio,
+    Position,
+    Series,
+    SeriesInfo,
+    SlbQuote,
+    Stock,
+    StockPrices,
+)
 
 Limit = Annotated[int, Query(ge=1, le=q.MAX_LIMIT, description="Maximum points to return.")]
 RowLimit = Annotated[int, Query(ge=1, le=q.MAX_ROW_LIMIT, description="Maximum rows to return.")]
@@ -40,9 +59,9 @@ meta_api = APIRouter(tags=["meta"])
 
 
 @meta_api.get("/health")
-def health(db: DB) -> dict:
+def health(db: DB) -> Health:
     """Liveness, plus the fund count to show the database answers."""
-    return {"status": "ok", "funds": db.execute("SELECT COUNT(*) FROM fund").fetchone()[0]}
+    return Health(status="ok", funds=db.execute("SELECT COUNT(*) FROM fund").fetchone()[0])
 
 
 # ---------------------------------------------------------------- funds
@@ -51,50 +70,52 @@ def health(db: DB) -> dict:
 def list_funds(db: DB, q_: Annotated[str | None, Query(alias="q", min_length=2, max_length=100)] = None,
                category: str | None = None,
                plan: Annotated[Plan | None, Query(description="Only this plan.")] = None,
-               limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[dict]:
+               limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[Fund]:
     """Search funds by name (`q`) or list a category; one of the two is required."""
     if category:
-        return q.funds_in_category(db, category, plan=plan, limit=limit, offset=offset)
+        return [Fund.model_validate(r) for r in q.funds_in_category(db, category, plan=plan, limit=limit,
+                                                                   offset=offset)]
     if q_:
-        return q.search_funds(db, q_, plan=plan, limit=limit, offset=offset)
+        return [Fund.model_validate(r) for r in q.search_funds(db, q_, plan=plan, limit=limit, offset=offset)]
     raise errors.unprocessable("Pass q= to search by name or category= to list a category.")
 
 
 @meta_api.get("/api/v1/categories")
-def list_categories(db: DB) -> list[dict]:
+def list_categories(db: DB) -> list[Category]:
     """Every fund category."""
-    return q.categories(db)
+    return [Category.model_validate(r) for r in q.categories(db)]
 
 
 @funds_api.get("/api/v1/funds/by-isin/{isin}")
-def funds_by_isin(db: DB, isin: str) -> list[dict]:
+def funds_by_isin(db: DB, isin: str) -> list[Fund]:
     """The funds that carry this ISIN."""
-    return q.funds_by_isin(db, isin)
+    return [Fund.model_validate(r) for r in q.funds_by_isin(db, isin)]
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}")
-def get_fund(db: DB, scheme_code: int) -> dict:
+def get_fund(db: DB, scheme_code: int) -> FundDetail:
     """One fund."""
     fund = q.fund(db, scheme_code)
     if fund is None:
         raise errors.not_found("fund")
-    return fund
+    return FundDetail.model_validate(fund)
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}/nav")
 def get_nav(db: DB, scheme_code: int, start: Start = None, end: End = None,
             limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0,
             screen: Annotated[bool, Query(description="Apply nav.py's repairs. False is what AMFI "
-                                                      "published, warts and all.")] = True) -> dict:
+                                                      "published, warts and all.")] = True) -> NavHistory:
     """The NAV history of one fund."""
     if q.fund(db, scheme_code) is None:
         raise errors.not_found("fund")
     points = q.nav_series(db, scheme_code, start=start, end=end, limit=limit, offset=offset, screen=screen)
-    return {"scheme_code": scheme_code, "screened": screen, "count": len(points), "points": points}
+    return NavHistory.model_validate({"scheme_code": scheme_code, "screened": screen, "count": len(points),
+                                      "points": points})
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}/returns")
-def get_returns(db: DB, scheme_code: int, as_of: Annotated[date | None, Query()] = None) -> dict:
+def get_returns(db: DB, scheme_code: int, as_of: Annotated[date | None, Query()] = None) -> FundReturns:
     """Trailing returns of one fund."""
     if q.fund(db, scheme_code) is None:
         raise errors.not_found("fund")
@@ -103,17 +124,17 @@ def get_returns(db: DB, scheme_code: int, as_of: Annotated[date | None, Query()]
     if r is None:
         raise errors.conflict("The fund has no usable NAV history (too short, or rejected "
                               "by screening). GET ?screen=false on /nav to see the raw rows.")
-    return r
+    return FundReturns.model_validate(r)
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}/portfolio")
 def get_portfolio(db: DB, scheme_code: int, on: Annotated[date | None, Query(description="Disclosure date; "
                   "the newest one when omitted.")] = None,
-                  limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> dict:
+                  limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> Portfolio:
     """The disclosed holdings of one fund."""
     if q.fund(db, scheme_code) is None:
         raise errors.not_found("fund")
-    return q.portfolio(db, scheme_code, on=on, limit=limit, offset=offset)
+    return Portfolio.model_validate(q.portfolio(db, scheme_code, on=on, limit=limit, offset=offset))
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}/portfolio/dates")
@@ -124,16 +145,16 @@ def get_portfolio_dates(db: DB, scheme_code: int, limit: RowLimit = q.DEFAULT_RO
 
 @funds_api.get("/api/v1/funds/{scheme_code}/holdings/{isin}")
 def get_position_history(db: DB, scheme_code: int, isin: str,
-                         limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> list[dict]:
+                         limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> list[Position]:
     """One fund's weight in one security over time."""
-    return q.position_history(db, scheme_code, isin, limit=limit)
+    return [Position.model_validate(r) for r in q.position_history(db, scheme_code, isin, limit=limit)]
 
 
 @funds_api.get("/api/v1/funds/{scheme_code}/overlap/{other}")
 def get_overlap(db: DB, scheme_code: int, other: int, on: Annotated[date | None, Query()] = None,
-                limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> dict:
+                limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> Overlap:
     """The holdings two funds share."""
-    return q.overlap(db, scheme_code, other, on=on, limit=limit)
+    return Overlap.model_validate(q.overlap(db, scheme_code, other, on=on, limit=limit))
 
 
 # ---------------------------------------------------------------- holdings
@@ -143,10 +164,11 @@ def get_overlap(db: DB, scheme_code: int, other: int, on: Annotated[date | None,
 @holdings_api.get("/api/v1/holdings/by-isin/{isin}")
 def holdings_by_isin(db: DB, isin: str, on: Annotated[date | None, Query(description="One disclosure date.")] = None,
                      start: Start = None, end: End = None,
-                     limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> dict:
+                     limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> IsinHoldings:
     """Which funds held this ISIN, and when, with weights, newest first."""
-    return {"isin": isin, "company": q.stock(db, isin),
-            "holdings": q.holders_of(db, isin, on=on, start=start, end=end, limit=limit, offset=offset)}
+    return IsinHoldings.model_validate({
+        "isin": isin, "company": q.stock(db, isin),
+        "holdings": q.holders_of(db, isin, on=on, start=start, end=end, limit=limit, offset=offset)})
 
 
 @holdings_api.get("/api/v1/holdings/by-isin/{isin}/dates")
@@ -156,58 +178,60 @@ def holding_dates(db: DB, isin: str, limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> l
 
 
 @holdings_api.get("/api/v1/holdings/by-isin/{isin}/ownership")
-def isin_ownership(db: DB, isin: str, limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> list[dict]:
+def isin_ownership(db: DB, isin: str, limit: RowLimit = q.DEFAULT_ROW_LIMIT) -> list[Ownership]:
     """Holder count and total disclosed weight per date."""
-    return q.isin_ownership(db, isin, limit=limit)
+    return [Ownership.model_validate(r) for r in q.isin_ownership(db, isin, limit=limit)]
 
 
 # ---------------------------------------------------------------- stocks
 
 @stocks_api.get("/api/v1/stocks/")
 def list_stocks(db: DB, q_: Annotated[str, Query(alias="q", min_length=1, max_length=100)],
-                limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[dict]:
+                limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[Stock]:
     """Search stocks by name or symbol."""
-    return q.search_stocks(db, q_, limit=limit, offset=offset)
+    return [Stock.model_validate(r) for r in q.search_stocks(db, q_, limit=limit, offset=offset)]
 
 
 @stocks_api.get("/api/v1/stocks/by-symbol/{symbol}")
-def stocks_by_symbol(db: DB, symbol: str) -> list[dict]:
+def stocks_by_symbol(db: DB, symbol: str) -> list[Stock]:
     """The stocks that trade under this symbol."""
-    return q.stock_by_symbol(db, symbol)
+    return [Stock.model_validate(r) for r in q.stock_by_symbol(db, symbol)]
 
 
 @stocks_api.get("/api/v1/stocks/{isin}")
-def get_stock(db: DB, isin: str) -> dict:
+def get_stock(db: DB, isin: str) -> Stock:
     """One stock."""
     stock = q.stock(db, isin)
     if stock is None:
         raise errors.not_found("stock")
-    return stock
+    return Stock.model_validate(stock)
 
 
 @stocks_api.get("/api/v1/stocks/{isin}/prices")
 def get_prices(db: DB, isin: str, start: Start = None, end: End = None,
-               limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0) -> dict:
+               limit: Limit = q.DEFAULT_LIMIT, offset: Offset = 0) -> StockPrices:
     """The closing prices of one stock."""
     if q.stock(db, isin) is None:
         raise errors.not_found("stock")
     points = q.stock_prices(db, isin, start=start, end=end, limit=limit, offset=offset)
-    return {"isin": isin, "count": len(points), "points": points}
+    return StockPrices.model_validate({"isin": isin, "count": len(points), "points": points})
 
 
 @stocks_api.get("/api/v1/stocks/{isin}/actions")
 def get_actions(db: DB, isin: str, start: Start = None, end: End = None,
-                limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[dict]:
+                limit: RowLimit = q.DEFAULT_ROW_LIMIT, offset: Offset = 0) -> list[CorporateAction]:
     """The splits, bonuses and dividends of one stock."""
-    return q.corporate_actions(db, isin, start=start, end=end, limit=limit, offset=offset)
+    return [CorporateAction.model_validate(r)
+            for r in q.corporate_actions(db, isin, start=start, end=end, limit=limit, offset=offset)]
 
 
 # ---------------------------------------------------------------- named series
 
 @series_api.get("/api/v1/series/")
-def list_series(db: DB, kind: Annotated[SeriesKind | None, Query(description="Only this kind.")] = None) -> list[dict]:
+def list_series(db: DB, kind: Annotated[SeriesKind | None, Query(description="Only this kind.")] = None,
+                ) -> list[SeriesInfo]:
     """The named series, optionally of one kind."""
-    return q.series_list(db, kind)
+    return [SeriesInfo.model_validate(r) for r in q.series_list(db, kind)]
 
 
 @series_api.get("/api/v1/series/{name}", response_model=Series)
@@ -236,10 +260,10 @@ def get_series(db: DB, name: str, start: Start = None, end: End = None,
 
 @slb_api.get("/api/v1/slb/{symbol}", dependencies=[Depends(ratelimit.limit(ratelimit.NSE))])
 def get_slb(symbol: Annotated[str, Path(pattern=r"^[A-Za-z0-9&-]{1,20}$")],
-            rate: Annotated[float, Query(ge=0, le=0.5)] = 0.07) -> dict:
+            rate: Annotated[float, Query(ge=0, le=0.5)] = 0.07) -> SlbQuote:
     """Live SLB bids and asks per series, with the fair fee where a future matches."""
     try:
-        return slb.quote(symbol.upper(), rate)
+        return SlbQuote.model_validate(slb.quote(symbol.upper(), rate))
     except (OSError, ValueError, KeyError) as e:
         raise errors.bad_gateway(f"NSE did not answer usefully: {type(e).__name__}") from e
 
@@ -250,10 +274,10 @@ def get_slb(symbol: Annotated[str, Path(pattern=r"^[A-Za-z0-9&-]{1,20}$")],
 @options_api.get("/api/v1/options/{symbol}", dependencies=[Depends(ratelimit.limit(ratelimit.NSE))])
 def get_option_chain(symbol: Annotated[str, Path(pattern=r"^[A-Za-z0-9&-]{1,20}$")],
                      expiry: date | None = None,
-                     strikes: Annotated[int, Query(ge=0, le=200)] = 10) -> dict:
+                     strikes: Annotated[int, Query(ge=0, le=200)] = 10) -> OptionChain:
     """Live NSE option chain for an index or a stock, one expiry."""
     try:
-        return options.chain(symbol.upper(), expiry, strikes)
+        return OptionChain.model_validate(options.chain(symbol.upper(), expiry, strikes))
     except LookupError as e:
         raise errors.not_found("option chain") from e
     except (OSError, ValueError, KeyError) as e:
