@@ -17,7 +17,9 @@ they are the only record of why it is missing.
 from datetime import date, timedelta
 from itertools import pairwise
 
-from ..db import undate
+from ..db import EPOCH
+
+_EPOCH_ORDINAL = EPOCH.toordinal()
 
 MIN_POINTS = 150
 DROP, SPIKE = -0.25, 0.35
@@ -105,6 +107,12 @@ def _rescale_steps(days: list[date], values: list[float],
         notes.append(f"rescaled history before {days[i]} by {factor:g} (redenomination; observed x{ratio:.4g})")
     return out
 
+def is_clean(values: list[float]) -> bool:
+    """True when screening would change nothing and note nothing: the first NAV is positive and
+    every step is inside the DROP/SPIKE bounds. Most series are; they skip both repair passes."""
+    return values[0] > 0 and all(DROP < b / a - 1 < SPIKE for a, b in pairwise(values))
+
+
 def screen_series(s: dict[date, float], record: list[str], code: str | int = "") -> dict[date, float] | None:
     """The repairs and rejections above, applied to an already-read series."""
     if len(s) < MIN_POINTS:
@@ -119,15 +127,23 @@ def screen_series(s: dict[date, float], record: list[str], code: str | int = "")
     return dict(zip(days, values, strict=True))
 
 
+def load_rows(code: str | int, db) -> list[tuple[int, float]]:
+    """A fund's (day number, NAV) rows, oldest first, as plain tuples."""
+    cur = db.cursor()
+    cur.row_factory = None
+    return cur.execute("SELECT d, nav FROM nav WHERE scheme_code=? ORDER BY d", (int(code),)).fetchall()
+
+
 def load_db(code: str | int, db, screen: bool = True,
             notes: list[str] | None = None) -> dict[date, float] | None:
     """A fund's series from the nav table, screened unless `screen` is False; None when it is too short."""
-    rows = db.execute("SELECT d, nav FROM nav WHERE scheme_code=? ORDER BY d", (int(code),)).fetchall()
-    if not rows:
+    rows = load_rows(code, db)
+    if len(rows) < MIN_POINTS:
         return None
-    s = {undate(d): v for d, v in rows}
-    if not screen:
-        return s if len(s) >= MIN_POINTS else None
+    on, base = date.fromordinal, _EPOCH_ORDINAL
+    s = {on(base + d): v for d, v in rows}
+    if not screen or is_clean([v for _, v in rows]):
+        return s
     return screen_series(s, [] if notes is None else notes, code)
 
 

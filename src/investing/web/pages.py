@@ -5,6 +5,8 @@
 import hashlib
 import re
 import sqlite3
+import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from statistics import median
@@ -68,6 +70,33 @@ def _stats(db: sqlite3.Connection) -> dict:
     return stats
 
 
+_ANALYSIS_CACHE: dict[str, tuple[tuple, Any]] = {}
+
+
+def on_analysis(db: sqlite3.Connection, key: str, build: Callable[[], Any]) -> Any:
+    """build(), recomputed only when q.analysis_version changes. For pages that read every document."""
+    version = q.analysis_version(db)
+    hit = _ANALYSIS_CACHE.get(key)
+    if hit is not None and hit[0] == version:
+        return hit[1]
+    value = build()
+    _ANALYSIS_CACHE[key] = (version, value)
+    return value
+
+
+# The newest NAV day only decides the 30-day stale flag, so an hour-old answer is fine.
+NEWEST_TTL = 3600
+_NEWEST: list[tuple[float, date | None]] = []
+
+
+def _newest_nav_day(db: sqlite3.Connection) -> date | None:
+    """q.newest_nav_day seeks every fund (~19 ms), so it is kept for NEWEST_TTL seconds."""
+    now = time.monotonic()
+    if not _NEWEST or now - _NEWEST[0][0] > NEWEST_TTL:
+        _NEWEST[:] = [(now, q.newest_nav_day(db))]
+    return _NEWEST[0][1]
+
+
 def page(request: Request, db: sqlite3.Connection, name: str, section: str, **ctx: Any) -> HTMLResponse:
     return TEMPLATES.TemplateResponse(request=request, name=name,
                                       context={"stats": _stats(db), "section": section, **ctx})
@@ -121,7 +150,7 @@ def fund_page(request: Request, scheme_code: int, db: sqlite3.Connection = DB,
 
     series = q.nav_series(db, scheme_code, limit=q.MAX_LIMIT)
     # Flag a last NAV well behind the newest NAV in the table (not the clock, so holidays do not count).
-    newest = q.newest_nav_day(db)
+    newest = _newest_nav_day(db)
     nav = None
     if series:
         last = date.fromisoformat(series[-1]["date"])
@@ -155,9 +184,13 @@ def stock_page(request: Request, isin: str, db: sqlite3.Connection = DB,
     s = q.stock(db, isin)
     if s is None:
         raise errors.not_found("stock")
-    closes = q.stock_prices(db, isin, limit=q.MAX_LIMIT)
-    prices = ({"latest": closes[-1]["close"], "latest_date": closes[-1]["date"],
-               "first_date": closes[0]["date"], "count": len(closes)} if closes else None)
+    # Seeks for the ends and a count, not the whole series.
+    span = db.execute("SELECT MIN(d), MAX(d), COUNT(*) FROM stock_price WHERE isin=?", (isin,)).fetchone()
+    prices = None
+    if span[2]:
+        latest = db.execute("SELECT close FROM stock_price WHERE isin=? AND d=?", (isin, span[1])).fetchone()
+        prices = {"latest": latest[0], "latest_date": undate(span[1]).isoformat(),
+                  "first_date": undate(span[0]).isoformat(), "count": span[2]}
 
     ownership = q.isin_ownership(db, isin, limit=24)
     on_iso = on.isoformat() if on else (ownership[0]["date"] if ownership else None)
@@ -244,16 +277,19 @@ def currency(request: Request, db: sqlite3.Connection = DB,
              month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
              ccy: str | None = Query(None, max_length=3)) -> HTMLResponse:
     groups: dict[str, list[dict]] = {name: [] for name in GROUPS.values()}
+    marks: dict[str, tuple[int, int]] = {}   # name -> (newest day, count), also the calculator's cache key
     for meta in q.series_list(db):
         last = db.execute("SELECT d, v FROM series WHERE name=? ORDER BY d DESC LIMIT 1",
                           (meta["name"],)).fetchone()
         count = db.execute("SELECT COUNT(*) FROM series WHERE name=?", (meta["name"],)).fetchone()[0]
+        if last:
+            marks[meta["name"]] = (last["d"], count)
         groups[GROUPS.get(meta["kind"], "Benchmarks")].append({
             "name": meta["name"], "label": _label(meta), "count": count,
             "latest": last["v"] if last else None,
             "latest_date": undate(last["d"]).isoformat() if last else None})
     return page(request, db, "currency.html", "currency", groups=groups,
-                fx=currency_view.view(db, amount, month, ccy), inr=currency_view.inr)
+                fx=currency_view.view(db, amount, month, ccy, marks=marks), inr=currency_view.inr)
 
 
 @router.get("/currency/{name}", response_class=HTMLResponse)
@@ -302,6 +338,11 @@ def _sparkline(points: list[dict], width: int = 700, height: int = 140) -> dict 
 
 @router.get("/compare", response_class=HTMLResponse)
 def compare(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
+    # Parsing every document costs ~100 ms, so the table is kept until a document changes.
+    return page(request, db, "compare.html", "compare", **on_analysis(db, "compare", lambda: _compare(db)))
+
+
+def _compare(db: sqlite3.Connection) -> dict:
     # Documents are per plan ('flexi-cap', 'flexi-cap-regular'). One row per category, direct
     # numbers, with the regular plan as a link.
     rows: dict[str, dict] = {}
@@ -329,8 +370,7 @@ def compare(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
             row["selection"] = median(picks) if picks else None
     for row in rows.values():
         row["slug"] = row["plans"].get(Plan.DIRECT) or next(iter(row["plans"].values()))
-    return page(request, db, "compare.html", "compare",
-                categories=sorted(rows.values(), key=lambda r: r["label"]), as_of=as_of)
+    return {"categories": sorted(rows.values(), key=lambda r: r["label"]), "as_of": as_of}
 
 
 @router.get("/compare/{slug}", response_class=HTMLResponse)
@@ -348,12 +388,15 @@ def category(request: Request, slug: str, db: sqlite3.Connection = DB) -> HTMLRe
     plan = Plan.REGULAR if regular else Plan.DIRECT
     base = other if regular else slug
     codes = [str(f.get("direct_code") or f["scheme_code"]) for f in doc.get("funds") or []]
+    # json_each over the 2 MB fund_facts document costs ~5 ms; the result is small.
+    facts = on_analysis(db, f"facts:{slug}", lambda: fund_facts(db, codes, doc.get("as_of")))
+    has_other = db.execute("SELECT 1 FROM analysis WHERE kind=? AND slug=?", (AnalysisKind.LONGTERM, other)).fetchone()
     return page(request, db, "category.html", "compare", doc=doc, horizons=horizons,
-                other_slug=other if q.analysis(db, AnalysisKind.LONGTERM, other) else None,
+                other_slug=other if has_other else None,
                 other_plan=Plan.DIRECT if regular else Plan.REGULAR,
                 active=q.analysis(db, AnalysisKind.ACTIVE_SHARE, base),
                 attribution=q.analysis(db, AnalysisKind.ATTRIBUTION, attribution_slug(base, plan)),
-                facts=fund_facts(db, codes, doc.get("as_of")),
+                facts=facts,
                 short=q.short_returns(db, [f["scheme_code"] for f in doc.get("funds") or []]))
 
 

@@ -8,7 +8,8 @@ import re
 import sqlite3
 import threading
 from bisect import bisect_left, bisect_right
-from datetime import date, timedelta
+from datetime import date
+from functools import lru_cache
 
 from ..analysis import nav
 from ..core.enums import Plan
@@ -170,7 +171,7 @@ def nav_series(db: sqlite3.Connection, scheme_code: int, *, start=None, end=None
 
 # The refresh writes without restarting the process, so a cached series is keyed on its newest day,
 # row count and NAV total; the total catches a revised NAV. Callers must not mutate the series.
-SCREENED_CACHE = 256
+SCREENED_CACHE = 128
 _SCREENED: dict[int, tuple[tuple, dict[date, float] | None, tuple[str, ...]]] = {}
 _SCREENED_LOCK = threading.Lock()
 
@@ -232,13 +233,45 @@ def _window_key(y: float) -> str:
 SHORT = {"1w": 7, "1m": 30, "3m": 91}
 
 
+def _short_series(db: sqlite3.Connection, code: int | str) -> dict[int, float] | None:
+    """nav.load_db keyed by day number. A clean series is used as read, without date objects."""
+    rows = nav.load_rows(code, db)
+    if len(rows) < nav.MIN_POINTS:
+        return None
+    if nav.is_clean([v for _, v in rows]):
+        return dict(rows)
+    s = nav.load_db(code, db)
+    return {day(d): v for d, v in s.items()} if s else None
+
+
+def _nav_near(s: dict[int, float], d: int, back: int) -> float | None:
+    """nav.nav_on over day numbers."""
+    for k in range(back):
+        if (v := s.get(d - k)) is not None:
+            return v
+    return None
+
+
+# Results by fund list. A refresh changes some fund's last row, so the key carries every last row.
+_SHORT_CACHE: dict[tuple, dict] = {}
+_SHORT_CACHE_SIZE = 256
+
+
 def short_returns(db: sqlite3.Connection, codes: list[int | str]) -> dict:
     """1W, 1M and 3M absolute return per fund, and each fund's rank among `codes`.
 
     All funds end on the same day, so a fund that has not published that day's NAV is blank rather
     than ranked over a different window. The start may fall up to four days early for holidays.
+    Cached on each fund's newest NAV row, one seek per fund.
     """
-    series = {str(c): nav.load_db(c, db) for c in codes}
+    cur = db.cursor()
+    cur.row_factory = None
+    key = (tuple(str(c) for c in codes),
+           tuple(cur.execute("SELECT d, nav FROM nav WHERE scheme_code=? ORDER BY d DESC LIMIT 1",
+                             (int(c),)).fetchone() for c in codes))
+    if (hit := _SHORT_CACHE.get(key)) is not None:
+        return hit
+    series = {str(c): _short_series(db, c) for c in codes}
     loaded = [s for s in series.values() if s]
     if not loaded:
         return {"as_of": None, "funds": {}, "counts": {}}
@@ -249,17 +282,21 @@ def short_returns(db: sqlite3.Connection, codes: list[int | str]) -> dict:
     for code, s in series.items():
         now = s.get(as_of) if s else None
         row = {}
-        for key, days in SHORT.items():
-            then = nav.nav_on(s, as_of - timedelta(days=days), back=4) if s and now else None
-            row[key] = (now / then - 1) * 100 if now and then else None
+        for k, days in SHORT.items():
+            then = _nav_near(s, as_of - days, 4) if s and now else None
+            row[k] = (now / then - 1) * 100 if now and then else None
         funds[code] = row
     counts = {}
-    for key in SHORT:
-        ranked = sorted((r[key], c) for c, r in funds.items() if r[key] is not None)[::-1]
-        counts[key] = len(ranked)
+    for k in SHORT:
+        ranked = sorted((r[k], c) for c, r in funds.items() if r[k] is not None)[::-1]
+        counts[k] = len(ranked)
         for i, (_, c) in enumerate(ranked, 1):
-            funds[c][f"{key}_rank"] = i
-    return {"as_of": as_of.isoformat(), "funds": funds, "counts": counts}
+            funds[c][f"{k}_rank"] = i
+    out = {"as_of": undate(as_of).isoformat(), "funds": funds, "counts": counts}
+    if len(_SHORT_CACHE) >= _SHORT_CACHE_SIZE:
+        _SHORT_CACHE.pop(next(iter(_SHORT_CACHE)))
+    _SHORT_CACHE[key] = out
+    return out
 
 
 # ---------------------------------------------------------------- stocks
@@ -344,7 +381,7 @@ def _holding(r: sqlite3.Row) -> dict:
 
 def holders_of(db: sqlite3.Connection, isin: str, *, on: date | str | None = None,
                start=None, end=None, limit: int | None = None, offset: int = 0) -> list[dict]:
-    """Which funds held this ISIN, and when, with weights, newest first. Seeks holding_isin_idx."""
+    """Which funds held this ISIN, and when, with weights, newest first. Seeks holding_isin_weight_idx."""
     where, args = ("", [])
     if on is not None:
         where, args = " AND h.d=?", [_as_day(on)]
@@ -460,6 +497,15 @@ def analysis(db: sqlite3.Connection, kind: str, slug: str = "") -> dict | None:
     return None if row is None else {"as_of": row["as_of"], **json.loads(row["body"])}
 
 
+def analysis_version(db: sqlite3.Connection) -> tuple:
+    """A fingerprint of the analysis table that changes when a document is rewritten.
+
+    octet_length reads no overflow pages, so this costs ~0.05 ms where parsing the documents costs
+    ~100 ms. A rewrite with the same as_of and the same byte length goes unnoticed."""
+    return tuple(tuple(r) for r in db.execute(
+        "SELECT kind, slug, as_of, octet_length(body) FROM analysis ORDER BY kind, slug"))
+
+
 def analysis_slugs(db: sqlite3.Connection, kind: str) -> list[dict]:
     return [dict(r) for r in db.execute(
         "SELECT slug, as_of FROM analysis WHERE kind=? ORDER BY slug", (kind,))]
@@ -470,8 +516,16 @@ def analysis_slugs(db: sqlite3.Connection, kind: str) -> list[dict]:
 # Direct and Regular plans of a scheme share a portfolio but have separate codes and ISINs. Lists
 # group them into one row per scheme.
 _PLAN_WORD = re.compile(r"\b(direct|regular)\b", re.I)
+_NOT_ALNUM = re.compile(r"[^a-z0-9]+")
+_PLAN = re.compile(r"\bplan\b", re.I)
+_DASH_RUN = re.compile(r"\s*[-\u2013]\s*(?=[-\u2013])")
+_DASH = re.compile(r"\s*[-\u2013]\s*")
+_SPACES = re.compile(r"\s{2,}")
+# Both name functions are pure and see the same ~12k fund names, so they are memoised.
+_NAME_CACHE = 32_768
 
 
+@lru_cache(maxsize=_NAME_CACHE)
 def scheme_key(name: str, fund_house: str | None = None) -> str:
     """The key a Direct and a Regular plan of one scheme share: the name minus the plan word.
 
@@ -479,7 +533,7 @@ def scheme_key(name: str, fund_house: str | None = None) -> str:
     inside brackets.
     """
     v = (name or "").lower().replace("&", "and")
-    return f"{fund_house or ''}|{re.sub(r'[^a-z0-9]+', '', _PLAN_WORD.sub(' ', v))}"
+    return f"{fund_house or ''}|{_NOT_ALNUM.sub('', _PLAN_WORD.sub(' ', v))}"
 
 
 def _group_plans(funds: list[dict]) -> list[dict]:
@@ -499,14 +553,15 @@ def _group_plans(funds: list[dict]) -> list[dict]:
     return sorted(out, key=lambda r: r["name"])
 
 
+@lru_cache(maxsize=_NAME_CACHE)
 def plan_free_name(name: str) -> str:
     """'HDFC Flexi Cap Fund - Direct Plan - Growth' -> 'HDFC Flexi Cap Fund - Growth'."""
     v = _PLAN_WORD.sub(" ", name or "")
-    v = re.sub(r"\bplan\b", " ", v, flags=re.I)
+    v = _PLAN.sub(" ", v)
     # Collapse the separator runs left behind, e.g. "Fund -  - Growth".
-    v = re.sub(r"\s*[-\u2013]\s*(?=[-\u2013])", "", v)
-    v = re.sub(r"\s*[-\u2013]\s*", " - ", v)
-    return re.sub(r"\s{2,}", " ", v).strip(" -\u2013")
+    v = _DASH_RUN.sub("", v)
+    v = _DASH.sub(" - ", v)
+    return _SPACES.sub(" ", v).strip(" -\u2013")
 
 
 def schemes_in_category(db: sqlite3.Connection, category: str, *, limit: int | None = None) -> list[dict]:
@@ -521,16 +576,30 @@ def search_schemes(db: sqlite3.Connection, q: str, *, limit: int | None = None) 
     return _group_plans(_search_rows(db, q, None, SCHEME_SCAN_ROWS, 0))[:_clamp(limit, MAX_ROW_LIMIT, MAX_ROW_LIMIT)]
 
 
+def fund_version(db: sqlite3.Connection) -> tuple:
+    """Changes when the fund table gains or loses a row (~0.3 ms). A rename alone goes unnoticed."""
+    return tuple(db.execute("SELECT COUNT(*), MAX(scheme_code) FROM fund").fetchone())
+
+
+_CATEGORIES_CACHE: dict[tuple, list[dict]] = {}
+
+
 def scheme_categories(db: sqlite3.Connection) -> list[dict]:
-    """One row per category with a count of schemes, not plans."""
+    """One row per category with a count of schemes, not plans. Cached on fund_version."""
+    key = fund_version(db)
+    if (hit := _CATEGORIES_CACHE.get(key)) is not None:
+        return hit
     by_cat: dict[str, dict] = {}
     for r in db.execute("SELECT category, name, fund_house, plan FROM fund WHERE category IS NOT NULL"):
         c = by_cat.setdefault(r["category"], {"category": r["category"], "keys": set(), "plans": set()})
         c["keys"].add(scheme_key(r["name"], r["fund_house"]))
         c["plans"].add(r["plan"])
-    return sorted(({"category": c["category"], "schemes": len(c["keys"]),
-                    "plans": sorted(p for p in c["plans"] if p)} for c in by_cat.values()),
-                  key=lambda c: c["category"])
+    out = sorted(({"category": c["category"], "schemes": len(c["keys"]),
+                   "plans": sorted(p for p in c["plans"] if p)} for c in by_cat.values()),
+                 key=lambda c: c["category"])
+    _CATEGORIES_CACHE.clear()
+    _CATEGORIES_CACHE[key] = out
+    return out
 
 
 def sibling_plan(db: sqlite3.Connection, scheme_code: int) -> dict | None:

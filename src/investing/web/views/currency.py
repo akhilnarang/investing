@@ -40,10 +40,15 @@ class Monthly:
 _CACHE: dict[tuple, dict[str, Monthly]] = {}
 
 
-def _load(db: sqlite3.Connection, names: list[str]) -> dict[str, Monthly]:
+def _load(db: sqlite3.Connection, names: list[str],
+          known: dict[str, tuple[int, int]] | None = None) -> dict[str, Monthly]:
+    """`known` maps name to (newest day, count) when the caller has already counted."""
     marks = ",".join("?" * len(names))
-    key = tuple(tuple(r) for r in db.execute(
-        f"SELECT name, MAX(d), COUNT(*) FROM series WHERE name IN ({marks}) GROUP BY name", names))
+    if known is not None:
+        key = tuple((n, *known[n]) for n in sorted(set(names)) if n in known)
+    else:
+        key = tuple(tuple(r) for r in db.execute(
+            f"SELECT name, MAX(d), COUNT(*) FROM series WHERE name IN ({marks}) GROUP BY name", names))
     if (hit := _CACHE.get(key)) is not None:
         return hit
     rows: dict[str, list] = {n: [] for n in names}
@@ -68,11 +73,12 @@ def label(month: str) -> str:
     return date.fromisoformat(month + "-01").strftime("%b %Y")
 
 
-def view(db: sqlite3.Connection, amount: float, month: str | None, code: str | None) -> dict:
+def view(db: sqlite3.Connection, amount: float, month: str | None, code: str | None,
+         marks: dict[str, tuple[int, int]] | None = None) -> dict:
     metas = {r["name"]: r for r in db.execute(
         "SELECT name, meta FROM series_meta WHERE kind='fx' AND name LIKE '%-inr' ORDER BY name")}
     extra = ["cpi-india", *HOME_CPI.values(), *(n for n, _ in ALTERNATIVES)]
-    s = _load(db, [*metas, *extra])
+    s = _load(db, [*metas, *extra], marks)
     ccys = []
     for name, row in metas.items():
         if name not in s:

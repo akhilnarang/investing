@@ -14,6 +14,7 @@ from ...analysis.nav import nav_on
 from ...core.clock import today_ist
 from ...core.enums import AssetClass, Side
 from ...db import day, undate
+from ..queries import fund_version
 
 CATEGORY = "SIF"
 STALE_PORTFOLIO_DAYS = 35   # a month-end book older than this has missed a disclosure
@@ -25,12 +26,19 @@ def months_back(d: date, months: int) -> date:
     return date(y, m + 1, min(d.day, calendar.monthrange(y, m + 1)[1]))
 
 
+_HOUSES: dict[tuple, dict[str, str]] = {}
+
+
 def _houses(db: sqlite3.Connection) -> dict[str, str]:
     """AMC name by ISIN issuer prefix (the first seven characters).
 
     AMFI's SIF register names the brand ("Apex SIF"), not the fund house, so the house is taken from
-    the AMC's ordinary schemes with the same prefix.
+    the AMC's ordinary schemes with the same prefix. The scan reads the whole fund table, so it is
+    cached on fund_version.
     """
+    key = fund_version(db)
+    if (hit := _HOUSES.get(key)) is not None:
+        return hit
     best: dict[str, tuple[int, str]] = {}
     for prefix, house, n in db.execute(
             "SELECT substr(isin_growth, 1, 7), fund_house, COUNT(*) FROM fund "
@@ -38,7 +46,10 @@ def _houses(db: sqlite3.Connection) -> dict[str, str]:
             "GROUP BY 1, 2", (CATEGORY,)):
         if n > best.get(prefix, (0, ""))[0]:
             best[prefix] = (n, house)
-    return {p: h for p, (_, h) in best.items()}
+    out = {p: h for p, (_, h) in best.items()}
+    _HOUSES.clear()
+    _HOUSES[key] = out
+    return out
 
 
 def _short_house(house: str | None) -> str:
@@ -105,11 +116,7 @@ def tracker(db: sqlite3.Connection) -> dict:
     funds.sort(key=lambda f: (f["launch"], f["code"]), reverse=True)
     # Name the biggest long in the table.
     for f in funds:
-        rows = _book(db, f)
-        top = [r for r in rows if r["side"] == Side.LONG and r["asset_class"] in (AssetClass.EQUITY, AssetClass.DERIVATIVE)]
-        f["biggest"] = top[0]["name"] if top else None
-        f["shorts"] = sum(1 for r in rows if r["side"] == Side.SHORT
-                          and r["asset_class"] in (AssetClass.EQUITY, AssetClass.DERIVATIVE))
+        f["biggest"], f["shorts"] = _book_summary(db, f)
 
     ters = [f["ter"] for f in funds if f["ter"] is not None]
     nets = [f["exposure"]["net_pct"] for f in funds if f["exposure"]]
@@ -141,6 +148,17 @@ def _book(db: sqlite3.Connection, f: dict) -> list[dict]:
     return [dict(r) for r in db.execute(
         "SELECT name, weight, sector, asset_class, side FROM holding WHERE scheme_code = ? AND d = ? "
         "ORDER BY weight DESC, name, side", (f["code"], day(date.fromisoformat(f["portfolio_date"]))))]
+
+
+def _book_summary(db: sqlite3.Connection, f: dict) -> tuple[str | None, int]:
+    """From _book's rows: the first equity or derivative long, and the count of such shorts."""
+    if not f["portfolio_date"]:
+        return None, 0
+    args = (f["code"], day(date.fromisoformat(f["portfolio_date"])), AssetClass.EQUITY, AssetClass.DERIVATIVE)
+    where = "FROM holding WHERE scheme_code = ? AND d = ? AND asset_class IN (?, ?) AND side = ?"
+    top = db.execute(f"SELECT name {where} ORDER BY weight DESC, name, side LIMIT 1", (*args, Side.LONG)).fetchone()
+    shorts = db.execute(f"SELECT COUNT(*) {where}", (*args, Side.SHORT)).fetchone()[0]
+    return (top[0] if top else None), shorts
 
 
 def _bare(name: str) -> str:

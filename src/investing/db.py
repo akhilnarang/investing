@@ -177,8 +177,7 @@ CREATE TABLE IF NOT EXISTS holding (
     side_key    TEXT    NOT NULL CHECK (side_key = COALESCE(side, '')),
     PRIMARY KEY (scheme_code, d, isin_key, side_key, name)
 ) WITHOUT ROWID;
--- Which funds held this ISIN, and when. weight and value make per-date ownership and the
--- holders page index-only; holding_isin_idx was the same index without them.
+-- Which funds held this ISIN, and when. weight and value make ownership and holders index-only.
 DROP INDEX IF EXISTS holding_isin_idx;
 CREATE INDEX IF NOT EXISTS holding_isin_weight_idx ON holding(isin, d, weight, value);
 CREATE INDEX IF NOT EXISTS holding_date_idx ON holding(d);

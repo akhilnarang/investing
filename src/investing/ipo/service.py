@@ -302,11 +302,9 @@ class AnalysisService:
         return self.cache.pending_job_ids()
 
     def list_jobs(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        # The row already carries public_slug; public_analysis_id would re-read it per job.
         return [
-            {
-                **job,
-                "public_id": self.public_analysis_id(str(job["analysis_id"])),
-            }
+            {**job, "public_id": str(job.get("public_slug") or job["analysis_id"])}
             for job in self.cache.list_jobs(limit=limit)
         ]
 

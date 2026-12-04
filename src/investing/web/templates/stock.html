@@ -15,7 +15,7 @@
 <div class="hstack stat-row">
   <div class="stat"><span class="big">{{ '{:,.0f}'.format(latest.value_cr) }}</span><span class="sub">₹ crore held</span></div>
   <div class="stat"><span class="big">{{ latest.funds }}</span><span class="sub">funds</span></div>
-  {% if latest.top %}
+  {% if latest.top and latest.top.weight is not none %}
   <div class="stat"><span class="big">{{ '%.2f%%'|format(latest.top.weight) }}</span><span class="sub">top weight, {{ latest.top.fund_house or latest.top.fund_name }}</span></div>
   {% endif %}
   {% if latest.change is not none %}

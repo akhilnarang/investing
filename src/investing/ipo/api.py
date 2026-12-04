@@ -476,6 +476,10 @@ def build_routers(
         """List the analyses."""
         service: AnalysisService = request.app.state.analysis_service
         jobs = web.analysis_list_items(await asyncio.to_thread(service.list_jobs))
+        # One url_for for the list: each call walks every route. Public ids are URL-safe slugs.
+        base = str(request.url_for("analysis_page_route", analysis_id="_"))[:-1]
+        for job in jobs:
+            job["url"] = base + str(job["public_id"])
         return TEMPLATES.TemplateResponse(
             request=request,
             name="ipo/rhp_list.html",

@@ -22,7 +22,7 @@
         <small class="job-meta">Updated <time data-local-time datetime="{{ job.updated_at }}">{{ job.updated_label }}</time></small>
         <footer>
           <a class="button outline small" target="_blank" rel="noopener"
-             href="{{ url_for('analysis_page_route', analysis_id=job.public_id) }}">View analysis</a>
+             href="{{ job.url }}">View analysis</a>
         </footer>
       </article>
     </li>

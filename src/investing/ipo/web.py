@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 from markdown_it import MarkdownIt
@@ -105,8 +106,13 @@ def report_content(
     analysis: AnalysisResponse,
 ) -> tuple[str, list[dict[str, str | int]]]:
     """Render the report body and make links for its section headings."""
+    return _report_content(analysis.report_markdown)
 
-    tokens = markdown.parse(analysis.report_markdown)
+
+# A report is rewritten only under a new analysis id, so the markdown is a safe key (~6 ms a render).
+@lru_cache(maxsize=64)
+def _report_content(report_markdown: str) -> tuple[str, list[dict[str, str | int]]]:
+    tokens = markdown.parse(report_markdown)
     if (
         len(tokens) >= 3
         and tokens[0].type == "heading_open"

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 from ...core.enums import AnalysisKind, Plan
 from .. import errors
 from .. import queries as q
-from ..pages import DB, page
+from ..pages import DB, on_analysis, page
 
 router = APIRouter(include_in_schema=False)
 
@@ -51,14 +51,15 @@ def _cagr(f: dict, h: int) -> float | None:
     return (f.get("cagr") or {}).get(str(h)) if (f.get("history_years") or 0) >= h else None
 
 
-def _attribution(db: sqlite3.Connection, slug: str) -> dict | None:
+def _attribution(db: sqlite3.Connection, slug: str, slugs: list[str]) -> dict | None:
     """The longest-window attribution document for this category and plan ('flexi-cap-10y')."""
     pat = re.compile(rf"^{re.escape(slug)}-(\d+)y$")
-    found = [(int(m[1]), e["slug"]) for e in q.analysis_slugs(db, AnalysisKind.ATTRIBUTION) if (m := pat.match(e["slug"]))]
+    found = [(int(m[1]), s) for s in slugs if (m := pat.match(s))]
     return q.analysis(db, AnalysisKind.ATTRIBUTION, max(found)[1]) if found else None
 
 
-def _row(db: sqlite3.Connection, slug: str, doc: dict, base: str, share: dict | None) -> dict:
+def _row(db: sqlite3.Connection, slug: str, doc: dict, base: str, share: dict | None,
+         attribution_slugs: list[str]) -> dict:
     funds = doc["funds"]
     active = [f for f in funds if not f.get("passive")]
     all_passive = not active
@@ -72,7 +73,7 @@ def _row(db: sqlite3.Connection, slug: str, doc: dict, base: str, share: dict | 
     # Funds younger than the horizon are left out.
     cagrs = [c for f in active if h and (c := _cagr(f, h)) is not None]
     codes = {str(f.get("direct_code") or f["scheme_code"]) for f in active}
-    attribution = _attribution(db, slug)
+    attribution = _attribution(db, slug, attribution_slugs)
     med_cagr = _med(cagrs)
     benchmark = doc.get("benchmark")
     bench_name = benchmark.get("name", "") if isinstance(benchmark, dict) else (benchmark or "")
@@ -108,6 +109,16 @@ def _table(rows: list[dict], plan: Plan) -> dict | None:
 
 @router.get("/summary", response_class=HTMLResponse)
 def summary(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
+    # Parsing every document costs ~150 ms, so the tables are kept until a document changes.
+    ctx = on_analysis(db, "summary", lambda: _summary(db))
+    if ctx is None:
+        raise errors.not_found("category comparison")
+    return page(request, db, "summary.html", "summary", **ctx)
+
+
+def _summary(db: sqlite3.Connection) -> dict | None:
+    attribution_slugs = [e["slug"] for e in q.analysis_slugs(db, AnalysisKind.ATTRIBUTION)]
+    shares: dict[str, dict | None] = {}   # the direct and regular rows share one document
     plans: dict[str, list[dict]] = {Plan.DIRECT: [], Plan.REGULAR: []}
     for entry in q.analysis_slugs(db, AnalysisKind.LONGTERM):
         slug = entry["slug"]
@@ -116,11 +127,12 @@ def summary(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
             continue
         plan = doc.get("plan") or Plan.DIRECT
         base = slug.removesuffix("-regular")
-        share = q.analysis(db, AnalysisKind.ACTIVE_SHARE, base)
-        plans.setdefault(plan, []).append(_row(db, slug, doc, base, share))
+        if base not in shares:
+            shares[base] = q.analysis(db, AnalysisKind.ACTIVE_SHARE, base)
+        plans.setdefault(plan, []).append(_row(db, slug, doc, base, shares[base], attribution_slugs))
     direct = _table(plans[Plan.DIRECT], Plan.DIRECT)
     if direct is None:
-        raise errors.not_found("category comparison")
+        return None
     tables = [t for t in (direct, _table(plans[Plan.REGULAR], Plan.REGULAR)) if t]
 
     rows = direct["rows"]
@@ -135,8 +147,7 @@ def summary(request: Request, db: sqlite3.Connection = DB) -> HTMLResponse:
     # Benchmarks named per group.
     benches = {g: list(dict.fromkeys(r["bench"] for r in rows if r["group"] == g and r["bench"])) for g in groups}
     sel_years = next((r["selection_years"] for r in rows if r["selection_years"]), 10)
-    return page(request, db, "summary.html", "summary",
-                tables=tables, groups=groups, benches=benches, sel_years=sel_years,
+    return dict(tables=tables, groups=groups, benches=benches, sel_years=sel_years,
                 as_of=max(r["as_of"] for r in rows if r["as_of"]),
                 funds=sum(r["funds"] for r in rows if r["horizon"] == direct["horizon"]),
                 young=sum(r["horizon"] != direct["horizon"] for r in rows),
