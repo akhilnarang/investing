@@ -118,7 +118,7 @@ def build_map(db: sqlite3.Connection) -> dict:
         if longterm.PASSIVE.search(name) and not re.search(r"\bactive\b", name, re.IGNORECASE):
             e["pv"] = 1
         funds[str(code)] = e
-        for i in {r["isin_growth"], r["isin_re"]}:
+        for i in dict.fromkeys((r["isin_growth"], r["isin_re"])):
             if not i or not ISIN.fullmatch(i):
                 continue   # AMFI uses "-" and other placeholders for a missing ISIN
             if i in isin and isin[i] != str(code):

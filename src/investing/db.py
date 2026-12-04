@@ -4,6 +4,8 @@ Dates are INTEGER days since 1970-01-01; convert with `day()` and `undate()`. Ti
 WITHOUT ROWID keyed entity first, so one series is a single range scan.
 """
 import sqlite3
+import threading
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -252,11 +254,12 @@ def _check_shape(db: sqlite3.Connection) -> None:
                 + ". Rebuild the file, or migrate the table, before writing to it.")
 
 
-def connect(path: Path | str = DEFAULT_PATH, *, readonly: bool = False,
-            check_same_thread: bool = True) -> sqlite3.Connection:
+def connect(path: Path | str = DEFAULT_PATH, *, readonly: bool = False, check_same_thread: bool = True,
+            factory: type[sqlite3.Connection] = sqlite3.Connection) -> sqlite3.Connection:
     path = Path(path)
     if readonly:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=check_same_thread)
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=check_same_thread,
+                             factory=factory)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(path, isolation_level=None, check_same_thread=check_same_thread)
@@ -268,15 +271,59 @@ def connect(path: Path | str = DEFAULT_PATH, *, readonly: bool = False,
     return db
 
 
+class _Tracked(sqlite3.Connection):
+    """A connection that knows which of its cursors are still alive.
+
+    An unfinished cursor holds a read snapshot open even outside a transaction, so a connection with
+    one must not serve the next request.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.cursors: weakref.WeakSet[sqlite3.Cursor] = weakref.WeakSet()
+
+    def cursor(self, factory=sqlite3.Cursor) -> sqlite3.Cursor:
+        cur = super().cursor(factory)
+        self.cursors.add(cur)
+        return cur
+
+    def execute(self, sql: str, parameters=(), /) -> sqlite3.Cursor:
+        return self.cursor().execute(sql, parameters)
+
+
+# Idle read-only connections, newest last, per database file. Opening one costs ~0.3 ms and starts
+# with a cold page cache.
+# A connection keeps the inode it opened, so a database replaced by rename needs a restart; the
+# refresh writes in place.
+POOL_SIZE = 8
+_IDLE: dict[Path, list[_Tracked]] = {}
+_IDLE_LOCK = threading.Lock()
+
+
 # FastAPI runs a sync dependency and the endpoint on different threads; one request owns the handle.
 def get_db() -> Iterator[sqlite3.Connection]:
-    """One read-only connection per request, closed when the request ends."""
-    db = connect(readonly=True, check_same_thread=False)
-    try:
+    """A read-only connection for one request, from the pool for DEFAULT_PATH."""
+    path = Path(DEFAULT_PATH)
+    with _IDLE_LOCK:
+        idle = _IDLE.get(path)
+        db = idle.pop() if idle else None
+    if db is None:
+        db = connect(path, readonly=True, check_same_thread=False, factory=_Tracked)
         db.execute("PRAGMA query_only=ON")
+    try:
         yield db
     finally:
-        db.close()
+        _release(path, db)
+
+
+def _release(path: Path, db: _Tracked) -> None:
+    if not db.in_transaction and not db.cursors:
+        with _IDLE_LOCK:
+            idle = _IDLE.setdefault(path, [])
+            if len(idle) < POOL_SIZE:
+                idle.append(db)
+                return
+    db.close()
 
 
 @contextmanager

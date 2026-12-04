@@ -140,7 +140,9 @@ def fund_page(request: Request, scheme_code: int, db: sqlite3.Connection = DB,
     if f is None:
         raise errors.not_found("fund")
 
-    r = q.fund_returns(db, scheme_code)
+    notes: list[str] = []
+    s = q.screened_nav(db, scheme_code, notes=notes)
+    r = q.series_returns(scheme_code, s, notes)
     returns = None
     if r:
         # Only windows the fund is old enough to have.
@@ -148,15 +150,14 @@ def fund_page(request: Request, scheme_code: int, db: sqlite3.Connection = DB,
         returns = {"windows": windows, "cagr": r["cagr"], "as_of": r["as_of"],
                    "short": q.short_returns(db, [scheme_code])["funds"].get(str(scheme_code)) or {}}
 
-    series = q.nav_series(db, scheme_code, limit=q.MAX_LIMIT)
     # Flag a last NAV well behind the newest NAV in the table (not the clock, so holidays do not count).
     newest = _newest_nav_day(db)
     nav = None
-    if series:
-        last = date.fromisoformat(series[-1]["date"])
+    if s:
+        first, last = next(iter(s)), next(reversed(s))   # the days are in order
         behind = (newest - last).days if newest else 0
-        nav = {"latest": series[-1]["nav"], "latest_date": series[-1]["date"],
-               "first_date": series[0]["date"], "count": len(series),
+        nav = {"latest": s[last], "latest_date": last.isoformat(),
+               "first_date": first.isoformat(), "count": len(s),
                "stale_days": behind if behind > 30 else None}
 
     # Use the date q.portfolio reports, which differs from `on` when none was given.
@@ -263,7 +264,7 @@ def sif(request: Request, db: sqlite3.Connection = DB, fund: int | None = None) 
     if fund is not None and d is None:
         raise errors.not_found("SIF")
     return page(request, db, "sif.html", "sif", t=t, d=d,
-                spark=_sparkline(d["points"]) if d else None)
+                spark=_sparkline([p["value"] for p in d["points"]]) if d else None)
 
 
 # ---------------------------------------------------------------- currency, metals, inflation
@@ -297,40 +298,44 @@ def series_page(request: Request, name: str, db: sqlite3.Connection = DB) -> HTM
     meta = q.series_meta(db, name)
     if meta is None:
         raise errors.not_found("series")
-    points = [{"date": p["date"], "value": p["value"]}
-              for p in q.series_points(db, name, limit=q.MAX_LIMIT)]
+    # Only the dates on show are formatted: the ends and the recent rows.
+    days, values = q.series_values(db, name, limit=q.MAX_LIMIT)
     m = meta.get("meta") or {}
     # CPI is annual upstream, spread into monthly levels.
     note = ("Annual inflation rates compounded into monthly index levels, so month-level precision "
             "is not real." if meta["kind"] == "cpi" else m.get("note"))
     change = None
-    if len(points) > 260:                       # roughly a year of trading days
-        year_ago = points[-261]["value"]
+    if len(values) > 260:                       # roughly a year of trading days
+        year_ago = values[-261]
         if year_ago:
-            change = (points[-1]["value"] / year_ago - 1) * 100
+            change = (values[-1] / year_ago - 1) * 100
+
+    def point(i: int) -> dict:
+        return {"date": q.ISO[days[i]], "value": values[i]}
 
     return page(request, db, "series.html", "currency",
                 meta={"label": _label(meta), "description": m.get("description")},
-                points=points, count=len(points), note=note, change=change,
-                spark=_sparkline(points), recent=list(reversed(points[-40:])))
+                first=point(0) if days else None, last=point(-1) if days else None,
+                count=len(values), note=note, change=change, spark=_sparkline(values),
+                recent=[point(i) for i in range(len(days) - 1, max(-1, len(days) - 41), -1)])
 
 
-def _sparkline(points: list[dict], width: int = 700, height: int = 140) -> dict | None:
+def _sparkline(values: list[float], width: int = 700, height: int = 140) -> dict | None:
     """An SVG polyline sampled to about one point per pixel column.
 
     The low and high come from the full series, not the sample."""
-    if len(points) < 2:
+    if len(values) < 2:
         return None
-    step = max(1, len(points) // width)
-    sample = points[::step]
-    if sample[-1] is not points[-1]:
-        sample = [*sample, points[-1]]
-    lo = min(p["value"] for p in points)
-    hi = max(p["value"] for p in points)
+    step = max(1, len(values) // width)
+    sample = values[::step]
+    if (len(values) - 1) % step:
+        sample = [*sample, values[-1]]
+    lo = min(values)
+    hi = max(values)
     span = (hi - lo) or 1
     coords = " ".join(
-        f"{i * width / (len(sample) - 1):.1f},{height - (p['value'] - lo) / span * (height - 4) - 2:.1f}"
-        for i, p in enumerate(sample))
+        f"{i * width / (len(sample) - 1):.1f},{height - (v - lo) / span * (height - 4) - 2:.1f}"
+        for i, v in enumerate(sample))
     return {"points": coords, "lo": lo, "hi": hi}
 
 

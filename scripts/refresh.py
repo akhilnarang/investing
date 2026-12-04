@@ -20,7 +20,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
+import httpx
+
+from investing import config
 from investing.analysis import arbitrage, attribution, blend, longterm, tracking
+from investing.core.enums import AnalysisKind
 from investing.db import DEFAULT_PATH, connect
 from investing.sources import (
     amc,
@@ -80,6 +84,10 @@ DERIVED: dict[str, list[Callable]] = {
 
 LOCK_WAIT = 3600        # seconds a run waits for another refresh before giving up
 
+# The web service's socket (deploy/investing.socket), and how long one page may take to build.
+SOCKET = config.ROOT / "data" / "investing.sock"
+WARM_TIMEOUT = 60
+
 
 def builder_name(fn: Callable) -> str:
     return f"{fn.__module__.rpartition('.')[2]}.{fn.__name__}"
@@ -129,7 +137,13 @@ def main() -> None:
     a.db.parent.mkdir(parents=True, exist_ok=True)
     with open(a.db.parent / "refresh.lock", "w") as lock:
         take_lock(lock)
-        failed = refresh(connect(a.db), wanted)
+        db = connect(a.db)
+        failed = refresh(db, wanted)
+    try:
+        if (line := warm(db)) is not None:
+            print(line, flush=True)
+    except Exception as exc:
+        print(f"warm-up skipped: {exc}", file=sys.stderr, flush=True)
     if failed:
         raise SystemExit(f"{len(failed)} step(s) failed: {', '.join(failed)}")
 
@@ -165,6 +179,26 @@ def refresh(db: sqlite3.Connection, wanted: list[str]) -> list[str]:
     if "fx" in wanted and "fx" not in failed:
         print(fx.check(db))
     return failed
+
+
+def warm(db: sqlite3.Connection, socket: Path = SOCKET) -> str | None:
+    """Request the pages whose per-process caches the new data invalidated, so no visitor waits for them.
+
+    None when the web service is not running here. Stops at the first page the service does not answer.
+    """
+    if not socket.exists():
+        return None
+    slugs = [r[0] for r in db.execute("SELECT slug FROM analysis WHERE kind=? ORDER BY slug", (AnalysisKind.LONGTERM,))]
+    paths = ["/summary", "/compare", *(f"/compare/{s}" for s in slugs), "/mf", "/currency"]
+    started, ok = time.time(), 0
+    transport = httpx.HTTPTransport(uds=str(socket))
+    with httpx.Client(transport=transport, base_url="http://localhost", timeout=WARM_TIMEOUT) as client:
+        for path in paths:
+            try:
+                ok += client.get(path).status_code == 200
+            except httpx.TransportError:
+                break
+    return f"warmed {ok} of {len(paths)} pages  [{time.time() - started:.0f}s]"
 
 
 if __name__ == "__main__":

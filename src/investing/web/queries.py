@@ -11,6 +11,8 @@ from bisect import bisect_left, bisect_right
 from datetime import date
 from functools import lru_cache
 
+from pydantic_core import from_json
+
 from ..analysis import nav
 from ..core.enums import Plan
 from ..db import day, undate
@@ -204,7 +206,12 @@ def fund_returns(db: sqlite3.Connection, scheme_code: int, *, as_of: date | str 
     None when screening leaves no usable history.
     """
     notes: list[str] = []
-    s = screened_nav(db, scheme_code, notes=notes)
+    return series_returns(scheme_code, screened_nav(db, scheme_code, notes=notes), notes, as_of=as_of)
+
+
+def series_returns(scheme_code: int, s: dict[date, float] | None, notes: list[str], *,
+                   as_of: date | str | None = None) -> dict | None:
+    """fund_returns over a series screened_nav already returned, with its notes."""
     if not s:
         return None
     latest = next(reversed(s))   # the days are in order
@@ -366,6 +373,13 @@ def series_points(db: sqlite3.Connection, name: str, *, start=None, end=None,
     return [{"date": ISO[d], "value": v} for d, v in rows]
 
 
+def series_values(db: sqlite3.Connection, name: str, *, limit: int | None = None) -> tuple[list[int], list[float]]:
+    """series_points as day numbers and values, oldest first, for callers that date only a few points."""
+    rows = _tuples(db.execute("SELECT d, v FROM series WHERE name=? ORDER BY d LIMIT ?",
+                              (name, _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT)))).fetchall()
+    return [d for d, _ in rows], [v for _, v in rows]
+
+
 # ---------------------------------------------------------------- holdings
 
 HOLDING_COLS = ("h.name AS security_name, h.isin, h.company, h.weight, h.value, h.quantity, "
@@ -494,7 +508,7 @@ def overlap(db: sqlite3.Connection, a: int, b: int, *, on: date | str | None = N
 def analysis(db: sqlite3.Connection, kind: str, slug: str = "") -> dict | None:
     """One analysis document, parsed."""
     row = db.execute("SELECT as_of, body FROM analysis WHERE kind=? AND slug=?", (kind, slug)).fetchone()
-    return None if row is None else {"as_of": row["as_of"], **json.loads(row["body"])}
+    return None if row is None else {"as_of": row["as_of"], **from_json(row["body"])}
 
 
 def analysis_version(db: sqlite3.Connection) -> tuple:
